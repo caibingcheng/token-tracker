@@ -151,6 +151,25 @@ const PAIR_PAGE_HEADERS = {
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
 };
 
+// /pair 页的标签页图标：relay 镜像只带 build/relay.js，没有静态资源目录，所以图标内联成
+// SVG 常量（与中心 src/app/icon.svg 同一套柱状图）。/pair 页 CSP 的 default-src 'self'
+// 覆盖 img-src，同源 /icon.svg 可加载。
+const RELAY_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="bg" x1="0" y1="0" x2="512" y2="512"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#3b82f6"/></linearGradient></defs><rect width="512" height="512" rx="128" fill="url(#bg)"/><rect x="140" y="260" width="64" height="132" rx="16" fill="white" opacity="0.9"/><rect x="224" y="180" width="64" height="212" rx="16" fill="white" opacity="0.9"/><rect x="308" y="120" width="64" height="272" rx="16" fill="white" opacity="0.9"/></svg>`;
+const ICON_HEADERS = {
+  "content-type": "image/svg+xml",
+  "x-content-type-options": "nosniff",
+  "cache-control": "public, max-age=86400",
+};
+
+function serveRelayIcon(): Response {
+  return new Response(RELAY_ICON_SVG, { headers: ICON_HEADERS });
+}
+
+app.get("/icon.svg", serveRelayIcon);
+// /favicon.ico 也回同一份 SVG：没读 <link> 的客户端（或旧缓存）会按约定路径来要，
+// 给 404 只会在浏览器控制台和访问日志里刷噪音。
+app.get("/favicon.ico", serveRelayIcon);
+
 app.get("/pair", (c) => {
   if (!pairPageAllowed(remoteAddress(c))) {
     return new Response(

@@ -281,6 +281,7 @@ export function renderPairPage(): string {
 <html lang="en"><head><meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>relay pair</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg" />
 <style>
 body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:24px;background:#f9fafb;color:#111827}
 .card{max-width:520px;margin:0 auto;background:#fff;border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,.1)}

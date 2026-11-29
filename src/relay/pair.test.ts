@@ -66,6 +66,14 @@ describe("relay /pair 页状态", () => {
     expect(renderPairPage()).toContain("Pairing…");
   });
 
+  it("页面声明 /icon.svg 图标（浏览器不再按约定路径猜 /favicon.ico）", async () => {
+    process.env.RELAY_STATE_PATH = writeState({});
+    const { renderPairPage } = await import("./pair");
+    expect(renderPairPage()).toContain(
+      '<link rel="icon" type="image/svg+xml" href="/icon.svg" />'
+    );
+  });
+
   it("设备名取 RELAY_DEVICE_NAME，且 HTML 转义", async () => {
     process.env.RELAY_STATE_PATH = writeState({ deviceToken: "dt-abc" });
     process.env.RELAY_DEVICE_NAME = "edge-<a>";

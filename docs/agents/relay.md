@@ -54,7 +54,7 @@ npm run seed:fake-upstream         # 把这些上游写进中心（幂等；--wi
 
 ## relay 入口与 env
 
-只有 4 条路由：`/v1/*`、`/v1beta/*`、`/raw/*`（透传）+ `/pair`（内联页）。`/api/*` 一律 404 —— device 端点属于中心，relay 不做 sub node 互通。
+只有 4 条数据/页面路由：`/v1/*`、`/v1beta/*`、`/raw/*`（透传）+ `/pair`（内联页），外加 `/pair/status`（页面自刷新数据源）与 `/icon.svg`、`/favicon.ico`（标签页图标，内联 SVG 常量——relay 镜像只 COPY `build/relay.js`，没有静态资源目录）。`/api/*` 一律 404 —— device 端点属于中心，relay 不做 sub node 互通。
 
 | env | 必填 | 说明 |
 |---|---|---|
