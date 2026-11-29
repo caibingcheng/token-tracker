@@ -49,7 +49,11 @@ function parseQuotaField(
 export const GET = withAuth(async (_request: NextRequest) => {
   return withSkipCache(async () => {
     await initDatabase();
-    const rows = await db.select().from(virtualKeysTable).orderBy(desc(virtualKeysTable.id));
+    // enabled 的排前面，组内按 name A→Z；disabled 沉到列表末尾（与 upstreams 同口径）
+    const rows = await db
+      .select()
+      .from(virtualKeysTable)
+      .orderBy(desc(virtualKeysTable.enabled), virtualKeysTable.name);
 
     const usageRows = await db
       .select({
