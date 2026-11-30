@@ -450,12 +450,22 @@ async function passThroughSuccess(
     // 少了这层会把「正常收尾」记成 client_aborted 并丢掉这条 usage。
     const isAbortAfterComplete = () => responseComplete || extractor.sawTerminal;
 
+    // 入站的 request.signal 是长寿命的（请求收完也不 abort）：挂在它上面的监听器必须显式移除，
+    // 否则该信号被 undici 的 requestFinalizer 持有值钉住后，闭包里的 prepared（含 1.5MB+ 请求体）
+    // 与整个 ExecuteOptions 就永远不可回收 —— relay 的 RSS 会按请求体大小线性涨到 OOM。
+    let onAbort: (() => void) | null = () => {
+      if (!isAbortAfterComplete()) clientAborted = true;
+      void reader.cancel().catch(() => {});
+    };
+    const detachAbort = () => {
+      if (!onAbort) return;
+      opts.request.signal.removeEventListener("abort", onAbort);
+      onAbort = null;
+    };
+
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        opts.request.signal.addEventListener("abort", () => {
-          if (!isAbortAfterComplete()) clientAborted = true;
-          void reader.cancel().catch(() => {});
-        });
+        opts.request.signal.addEventListener("abort", onAbort!);
         const pump = async () => {
           try {
             for (;;) {
@@ -488,6 +498,7 @@ async function passThroughSuccess(
           }
         };
         void pump().finally(() => {
+          detachAbort();
           const status = clientAborted
             ? "client_aborted"
             : interrupted
@@ -512,6 +523,7 @@ async function passThroughSuccess(
         });
       },
       cancel() {
+        detachAbort();
         if (!isAbortAfterComplete()) clientAborted = true;
         void reader.cancel().catch(() => {});
       },
