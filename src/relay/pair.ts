@@ -4,6 +4,7 @@
 import { isLoopbackHost, isPrivateHost } from "@/lib/gateway/url-guard";
 import { getOutboundDispatcher } from "@/lib/gateway/proxy-dispatcher";
 import { outboundFetch } from "@/lib/gateway/outbound-fetch";
+import { latestRtt } from "./latency";
 import { RELAY_BUILD } from "./version";
 import {
   centerUrlHash,
@@ -221,9 +222,19 @@ export interface PairView {
   fingerprint: string;
   center: string;
   lastPlanOutcome: string | null;
+  /** 最近一次 relay ⇄ 中心 RTT（与上报给中心的是同一份采样，无样本为 null） */
+  latency: { plan: number | null; report: number | null };
   errorDetail: string | null;
   /** 构建版本（esbuild define 注入的发布 tag，dev 环境为 "dev"） */
   build: string;
+}
+
+/** 页面上的 RTT 文案：plan / report 各自有样本才列，全无样本用 “—”（不是 0ms） */
+function formatRtt(latency: PairView["latency"]): string {
+  const parts: string[] = [];
+  if (typeof latency.plan === "number") parts.push(`plan ${latency.plan}ms`);
+  if (typeof latency.report === "number") parts.push(`report ${latency.report}ms`);
+  return parts.length > 0 ? parts.join(" · ") : "—";
 }
 
 /** 页面与 /pair/status 共用同一份派生值：两者不一致会让自动刷新反复触发 */
@@ -249,24 +260,41 @@ export function pairView(): PairView {
     fingerprint: runtime.state.fingerprint.slice(0, 8),
     center: centerDisplay(),
     lastPlanOutcome: runtime.lastPlanOutcome,
+    latency: { plan: latestRtt("plan"), report: latestRtt("report") },
     errorDetail: runtime.errorDetail,
     build: RELAY_BUILD,
   };
 }
 
-// 页面自刷新：查 `/pair/status`，**只在派生值变化时** location.reload()。
-// 频率：配对中 2s（等授权要快）；已配对/已失败 15s（只为跟上 Last plan、中心改名、
-// token 被拒后的自动重配）。静止时不闪；纯浏览器侧轮询，relay 进程里没有新 timer。
+// 页面自刷新：查 `/pair/status`。**只有结构性派生值变化时**才 location.reload()
+//（待授权→已配对、中心改名、码出现/消失、错误变化）；Last plan 与 RTT 每轮就地改文本，
+//不整页重渲染——它们是请求级实时值，靠 reload 会一直闪。
+// 频率：配对中 2s（等授权要快）；已配对/已失败 5s（跟上 RTT 与最近一次 plan 结果）。
+// 纯浏览器侧轮询，relay 进程里没有新 timer。
 const AUTO_REFRESH_SCRIPT = (intervalMs: number): string => `<script>
 (() => {
   let last = null;
+  const setText = (id, text) => {
+    const el = document.getElementById(id);
+    if (el && el.textContent !== text) el.textContent = text;
+  };
+  const rttText = (latency) => {
+    const parts = [];
+    if (latency && typeof latency.plan === "number") parts.push("plan " + latency.plan + "ms");
+    if (latency && typeof latency.report === "number") parts.push("report " + latency.report + "ms");
+    return parts.length > 0 ? parts.join(" · ") : "—";
+  };
   const tick = async () => {
     try {
       const res = await fetch("/pair/status", { cache: "no-store" });
       if (!res.ok) return;
-      const key = JSON.stringify(await res.json());
-      if (last === null) { last = key; return; }
-      if (key !== last) location.reload();
+      const view = await res.json();
+      const key = JSON.stringify([view.status, view.pending, view.paired, view.code,
+        view.deviceName, view.headline, view.errorDetail]);
+      if (last === null) last = key;
+      else if (key !== last) { location.reload(); return; }
+      setText("last-plan", view.lastPlanOutcome || "—");
+      setText("rtt", rttText(view.latency));
     } catch { /* relay 重启中：下一轮再试 */ }
   };
   tick();
@@ -299,9 +327,10 @@ ${pending ? `<div class="code">${escapeHtml(code ?? "")}</div>` : ""}
 <dt>Fingerprint</dt><dd>${escapeHtml(view.fingerprint)}</dd>
 <dt>Center</dt><dd>${escapeHtml(view.center)}</dd>
 <dt>Build</dt><dd>${escapeHtml(view.build)}</dd>
-<dt>Last plan</dt><dd>${escapeHtml(view.lastPlanOutcome ?? "—")}</dd>
+<dt>Last plan</dt><dd id="last-plan">${escapeHtml(view.lastPlanOutcome ?? "—")}</dd>
+<dt>Latency</dt><dd id="rtt">${escapeHtml(formatRtt(view.latency))}</dd>
 </dl>
 ${pending ? `<p class="hint">Enter this code on the center under <strong>Admin → Devices</strong>. The code disappears once paired.</p>` : ""}
 ${view.errorDetail ? `<p class="hint">${escapeHtml(view.errorDetail)}</p>` : ""}
-</div>${AUTO_REFRESH_SCRIPT(view.status === "pairing" ? 2000 : 15000)}</body></html>`;
+</div>${AUTO_REFRESH_SCRIPT(view.status === "pairing" ? 2000 : 5000)}</body></html>`;
 }

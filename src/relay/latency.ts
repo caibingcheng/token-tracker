@@ -73,6 +73,22 @@ export function rttSnapshot(now = Date.now()): RttBucketWire[] {
   return out;
 }
 
+/**
+ * 展示用：该 kind 最新一个桶的 lastMs（窗口内无样本 → null）。
+ * 与 rttSnapshot 同一份内存数据 —— 页面上的数字就是上报给中心的数，不额外采样。
+ */
+export function latestRtt(kind: RttKind, now = Date.now()): number | null {
+  const cutoff = bucketStart(now) - RTT_WINDOW_MS;
+  let bestStart = Number.NEGATIVE_INFINITY;
+  let value: number | null = null;
+  for (const [start, bucket] of store[kind]) {
+    if (start < cutoff || start <= bestStart) continue;
+    bestStart = start;
+    value = bucket.lastMs;
+  }
+  return value;
+}
+
 /** 仅测试用：清空缓冲 */
 export function resetRttForTest(): void {
   store.plan.clear();

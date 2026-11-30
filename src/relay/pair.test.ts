@@ -95,18 +95,33 @@ describe("relay /pair 页状态", () => {
       fingerprint: "u-012345",
       center: "http://127.0.0.1:3001",
       lastPlanOutcome: null,
+      latency: { plan: null, report: null },
       errorDetail: null,
       build: RELAY_BUILD,
     });
   });
 
-  it("页面自带自动刷新脚本，按状态选择频率（配对中 2s / 已配对 15s）", async () => {
+  it("页面显示最近一次 RTT（与上报给中心同一份采样）：无样本 “—”，有样本 plan/report 两个数字", async () => {
+    process.env.RELAY_STATE_PATH = writeState({ deviceToken: "dt-abc" });
+    const { renderPairPage } = await import("./pair");
+    const { recordRtt } = await import("./latency");
+    expect(renderPairPage()).toContain('<dd id="rtt">—</dd>');
+
+    recordRtt("plan", 12);
+    recordRtt("report", 7);
+    const html = renderPairPage();
+    expect(html).toContain('<dd id="rtt">plan 12ms · report 7ms</dd>');
+    expect(html).toContain('<dd id="last-plan">');
+  });
+
+  it("页面自带自动刷新脚本，按状态选择频率（配对中 2s / 已配对 5s），实时值就地更新不整页刷新", async () => {
     process.env.RELAY_STATE_PATH = writeState({ deviceToken: "dt-abc" });
     const { renderPairPage } = await import("./pair");
     const pairedHtml = renderPairPage();
     expect(pairedHtml).toContain('fetch("/pair/status"');
     expect(pairedHtml).toContain("location.reload()");
-    expect(pairedHtml).toContain("setInterval(tick, 15000)");
+    expect(pairedHtml).toContain("setInterval(tick, 5000)");
+    expect(pairedHtml).toContain('setText("rtt"');
 
     vi.resetModules();
     process.env.RELAY_STATE_PATH = writeState({});

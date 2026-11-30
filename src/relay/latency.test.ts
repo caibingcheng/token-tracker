@@ -1,6 +1,13 @@
 // relay 侧 RTT 分钟桶：聚合口径与窗口修剪
 import { describe, it, expect, beforeEach } from "vitest";
-import { RTT_TICK_MS, RTT_WINDOW_MS, recordRtt, resetRttForTest, rttSnapshot } from "./latency";
+import {
+  latestRtt,
+  RTT_TICK_MS,
+  RTT_WINDOW_MS,
+  recordRtt,
+  resetRttForTest,
+  rttSnapshot,
+} from "./latency";
 
 const T0 = 1_700_000_000_000; // 任意整分钟对齐以外的时间戳，用 bucketStart 归一
 
@@ -63,5 +70,16 @@ describe("relay RTT 分钟桶", () => {
     recordRtt("plan", Number.POSITIVE_INFINITY, T0);
     recordRtt("plan", RTT_WINDOW_MS + 1, T0);
     expect(rttSnapshot(T0)).toEqual([]);
+  });
+
+  it("latestRtt 取窗口内最新桶的 lastMs，无样本为 null", () => {
+    expect(latestRtt("plan", T0)).toBeNull();
+    recordRtt("plan", 40, T0);
+    recordRtt("plan", 15, T0 + RTT_TICK_MS);
+    recordRtt("report", 9, T0);
+    expect(latestRtt("plan", T0 + RTT_TICK_MS + 1_000)).toBe(15);
+    expect(latestRtt("report", T0 + RTT_TICK_MS + 1_000)).toBe(9);
+    // 出窗口后不再展示
+    expect(latestRtt("plan", T0 + RTT_WINDOW_MS + 2 * RTT_TICK_MS)).toBeNull();
   });
 });
