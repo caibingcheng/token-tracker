@@ -162,7 +162,6 @@ jobs:
           docker run -d --name smoke-relay \
             -p 127.0.0.1:3100:3000 \
             -e CENTER_URL=http://127.0.0.1:9/ \
-            -e RELAY_STATE_PATH=/tmp/relay.state.json \
             "$image"
           ok=0
           for _ in $(seq 1 30); do
@@ -173,6 +172,10 @@ jobs:
             sleep 1
           done
           api_status="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3100/api/device/plan || true)"
+          # 配对状态必须默认落到挂载点。不设 RELAY_STATE_PATH 是关键：
+          # 之前这条命令显式设了 /tmp，于是「默认回落到 $HOME」的回归永远测不出来
+          state_ok=0
+          if docker exec smoke-relay test -s /app/data/relay.state.json; then state_ok=1; fi
           docker logs smoke-relay 2>&1 | tail -n 20 || true
           docker rm -f smoke-relay >/dev/null 2>&1 || true
           if [ "$ok" != 1 ]; then
@@ -181,6 +184,10 @@ jobs:
           fi
           if [ "$api_status" != "404" ]; then
             echo "::error::relay must not expose /api/* (got $api_status)"
+            exit 1
+          fi
+          if [ "$state_ok" != 1 ]; then
+            echo "::error::relay must write relay.state.json to /app/data by default"
             exit 1
           fi
 

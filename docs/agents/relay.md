@@ -63,8 +63,12 @@ npm run seed:fake-upstream         # 把这些上游写进中心（幂等；--wi
 | `GATEWAY_MAX_BODY_MB` | — | 默认 32，**允许比中心大**（body 不经中心）。启动后首次 plan 会按中心 `policy.centerMaxBodyMb` 打一行 warn/info |
 | `RELAY_PAIR_PAGE` | — | `local`（默认：仅环回/私网来源可访问 `/pair`）\| `off`（只用 stdout）\| `on`（全部来源，需自知风险） |
 | `RELAY_DEVICE_NAME` | — | 展示名，默认 `relay`（hostname 常含个人信息，故不默认用 hostname）。**只在首次配对时上报给中心**；之后中心改名以中心为准（plan 响应 `device.name` 下发，relay 只存内存） |
-| `RELAY_STATE_PATH` | — | 解析优先级：env > **存量 `./data/relay.state.json`**（存在则沿用——Docker 卷里的配对凭据不丢）> OS 用户配置目录 `~/.config/token-tracker-relay/`（Windows `%APPDATA%\token-tracker-relay\`；CLI 场景状态不跟 cwd 走） |
+| `RELAY_STATE_PATH` | — | 解析优先级：env > **存量 `./data/relay.state.json`**（存在则沿用）> OS 用户配置目录 `~/.config/token-tracker-relay/`（Windows `%APPDATA%\token-tracker-relay\`；CLI 场景状态不跟 cwd 走）。**relay 镜像已 `ENV RELAY_STATE_PATH=/app/data/relay.state.json`**：容器里不设也落挂载点，只有挂载点不是 `/app/data` 时才需要覆盖 |
 | `ALLOW_PRIVATE_UPSTREAMS` | — | 允许私网/环回上游与明文 http 中心（内网自建部署） |
+
+### Docker 卷与属主
+
+`/app/data` 是容器里唯一需要持久化的路径（只有 `relay.state.json`）。镜像 `USER node`（固定 uid 1000，relay stage 不带 `PUID/PGID`），所以 bind mount 的宿主目录必须对 uid 1000 可写，否则启动即 `EACCES: permission denied, open '/app/data/relay.state.json'`（常见于 NAS 上 Docker 自动建的 root 属主目录）。解法任选：宿主目录 `chown` 到 1000、本就归 1000、或权限放开；不想管属主就用 named volume（首次挂载继承镜像内 `/app/data` 的属主）。
 
 ### CLI 运行（个人设备，不经 Docker）
 

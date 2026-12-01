@@ -53,6 +53,10 @@ ENV NODE_OPTIONS="--max-old-space-size=128 --expose-gc --max-semi-space-size=4"
 
 # relay.state.json 唯一落盘（0600）
 RUN mkdir -p /app/data && chown node:node /app/data
+# 默认落挂载点：不设这一项时，首次启动 /app/data/relay.state.json 不存在，
+# resolveRelayStatePath() 会回落到 $HOME/.config/token-tracker-relay/（不在卷里，容器重建即丢配对）。
+# 挂载点不是 /app/data 时才需要自行覆盖。
+ENV RELAY_STATE_PATH=/app/data/relay.state.json
 
 COPY --from=builder --chown=node:node /app/build/relay.js ./build/relay.js
 
