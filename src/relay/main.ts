@@ -196,7 +196,18 @@ app.get("/pair/status", (c) => {
 let policyChecked = false;
 let revokedLogged = false;
 
+// 请求级关联 id：日志里唯一能把「客户端报错」串到「某次 plan / 某条 hop」的东西。
+// 进程内递增即可（跨重启不要求唯一，docker logs 自带时间戳）。
+let requestSeq = 0;
+function nextRequestId(): string {
+  return (++requestSeq).toString(36);
+}
+
+// plan 慢到这个程度已经在客户端感知为卡顿，而它不产生任何 hop 日志（还没走到转发）
+const SLOW_PLAN_WARN_MS = 2_000;
+
 async function handleProxy(c: Context): Promise<Response> {
+  const rid = nextRequestId();
   const deviceToken = currentDeviceToken();
   if (!deviceToken) {
     return errorResponse(503, "relay_not_paired", "Relay is not paired with the center yet");
@@ -243,12 +254,26 @@ async function handleProxy(c: Context): Promise<Response> {
   };
 
   let planned;
+  const planStartedAt = Date.now();
   try {
     planned = await requestPlan(deviceToken, planRequest);
   } catch (err) {
-    console.error(`[relay] plan request failed: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(
+      `[relay] rid=${rid} plan request failed after ${Date.now() - planStartedAt}ms: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
     recordPlanOutcome("center unreachable");
     return errorResponse(502, "center_unreachable", "Center is unreachable from this relay");
+  }
+  const planMs = Date.now() - planStartedAt;
+  if (planMs >= SLOW_PLAN_WARN_MS) {
+    // 覆盖「客户端先卡住、hop 日志却安静」的空档：慢在中心侧，还没走到转发
+    console.warn(
+      `[relay] rid=${rid} slow plan: ${planMs}ms status=${planned.ok ? 200 : planned.status} (model ${
+        planRequest.model ?? "-"
+      }, stream ${planRequest.stream === true ? "yes" : "no"})`
+    );
   }
   if (!planned.ok) {
     if (planned.deviceRevoked) {
@@ -280,7 +305,7 @@ async function handleProxy(c: Context): Promise<Response> {
     if (planned.status === 401) {
       // 走到这里只可能是业务 401（vk 拒绝）：device token 被拒已在上面两个分支提前返回
       console.error(
-        `[relay] plan 401 ${planned.error.error.type}: ${planned.error.error.message}`
+        `[relay] rid=${rid} plan 401 ${planned.error.error.type}: ${planned.error.error.message}`
       );
     }
     return errorResponse(planned.status, planned.error.error.type, planned.error.error.message);
@@ -332,6 +357,7 @@ async function handleProxy(c: Context): Promise<Response> {
     devicePrivateKeyPem: devicePrivateKeyPem(),
     prepared,
     request: c.req.raw,
+    requestId: rid,
     streamIdleTimeoutMs: (plan.policy?.streamIdleTimeoutMinutes ?? 30) * 60_000,
     onOutcome: recordPlanOutcome,
   });

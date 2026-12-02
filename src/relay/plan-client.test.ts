@@ -71,8 +71,32 @@ describe("RTT 上报接线", () => {
   });
 });
 
-describe("parsePlanFailure", () => {
-  it("device token 被拒（withDeviceAuth 形状）→ deviceTokenRejected", () => {
+describe("report 尝试失败日志", () => {
+  it("中心拒绝与网络失败各打一行，区分状态码与错误名", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      mockedFetch.mockResolvedValueOnce(new Response("{}", { status: 404 }));
+      mockedFetch.mockRejectedValueOnce(
+        Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" })
+      );
+      mockedFetch.mockResolvedValue(new Response("{}", { status: 404 }));
+
+      sendReport("dt-token", reportPayload);
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      const lines = warn.mock.calls.map((c) => String(c[0]));
+      expect(lines[0]).toContain("report attempt 1/4 rejected: status 404 (plan p1)");
+      expect(lines[1]).toContain("report attempt 2/4 failed: TimeoutError");
+      expect(lines.at(-1)).toContain("report dropped after 4 attempts (plan p1)");
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("parsePlanFailure", () => {  it("device token 被拒（withDeviceAuth 形状）→ deviceTokenRejected", () => {
     const failure = parsePlanFailure(401, { success: false, error: "Invalid or revoked device token" });
     expect(failure.deviceTokenRejected).toBe(true);
     expect(failure.error.error.message).toBe("Invalid or revoked device token");

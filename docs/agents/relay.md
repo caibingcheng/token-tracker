@@ -147,7 +147,19 @@ RELAY_STATE_PATH / RELAY_DEVICE_NAME / RELAY_PAIR_PAGE / ALLOW_PRIVATE_UPSTREAMS
 
 - `proxy-dispatcher.ts` 的 `OUTBOUND_HEADERS_TIMEOUT_MS = 120_000` 注入到直连 Agent / sync Agent / ProxyAgent，把这段压到 2 分钟内（中心直连同样受益）。非流式的 60s `AbortSignal` 先于它触发，不受影响。
 - `executor.ts` 把 `TimeoutError` / `HeadersTimeoutError` / `BodyTimeoutError` 统一归 `cause: "timeout"`（以前只认第一个，`HeadersTimeoutError` 落到 `network` 又因 plan 的 `continueOn` 含 `network` 而同 key 再等一轮，卡顿时长翻倍），并规定 **timeout 不重试同一个 key**：直接换下一个 hop；要不要继续试后续 hop 仍由 plan 的 `continueOn` 决定。
-- 每个失败的 hop 尝试打一行 `[relay] hop N upX #a/r: <status|cause> (Xms)`（不含 URL / key / body）。卡顿期间 relay 日志不再是一片空白。
+- 每个失败的 hop 尝试打一行 `[relay] rid=X hop N upX #a/r: <status|cause> (Xms)`（不含 URL / key / body）。卡顿期间 relay 日志不再是一片空白。
+- **plan 阶段的慢**：`SLOW_PLAN_WARN_MS = 2s`，`requestPlan()` 超过它打一行 `[relay] rid=X slow plan: 4821ms status=200 (model gpt-x, stream yes)`——否则「客户端先卡住、hop 日志却安静」的空档（慢在中心侧）在日志里看不到。plan 失败行也带上了耗时。
+- **探针**（`STALL_WARN_INTERVAL_MS` = 60s，最多 20 行）：请求超过 1min 仍未走到 `finish()` 时，每分钟打一行带 stage 的日志；收尾时若超过探针阀值再补一行慢请求总账。它**不改行为**，只让「无限期不结束」现形：
+
+  ```
+  [relay] rid=q3 still running after 2m (in flight 4, oldest 2m): waiting-headers hop 0 up1 attempt 1/2 (plan 3f2a1b7c)
+  [relay] rid=q7 still running after 6m (in flight 4, oldest 6m): streaming hop 0 up1 chunks=41 content=0 (plan 3f2a1b7c)
+  [relay] rid=q7 slow request: 372s total, status=ok
+  ```
+
+  `stage` 取值：`waiting-headers`（等响应头，就是上面那个空档）/ `streaming` / `buffering`（非流式整包）/ `reading-error-body` / `passthrough`。`chunks` 与 `content` 是判「上游只发 SSE 心跳」与「真在吐内容」的关键：**`chunks` 涨而 `content` 不动 = 只有心跳/注释帧**，`bodyTimeout` 与 pump 的空闲计时器都不会触发，请求会无限期抱着连接不放。`in flight N, oldest Xs` 来自 `executor.ts` 的模块级登记表（`finish()` 与抛错路径都会销账），用于看**幽灵请求堆积**：`in flight` 持续不降 = 客户端已放弃但 relay 还在抱着连接。
+- **请求关联 id**：`main.ts` 每个入站请求分配一个进程内递增的 `rid`（base36），贯穿 plan / hop / 探针 / 慢请求四类日志行；report 失败日志用 `planId`（两者在同一批日志里可互查）。
+- **日志量**：正常请求 0 行；失败 hop 每尝试 1 行（单请求上限 ≈ keys×retries）；卡顿请求封顶 20 行。不设全局限速——全局限流会把「到底几个在卡」这个关键信息吃掉，要数就用 `docker logs --since 1m | grep -c "still running"`。
 - 已知限制：同一 upstream 有多个 key 时仍会逐个 hop 试（每个各有一次 120s 上限）；要「一次超时就跳过该 upstream 的剩余 key」，需要 plan 侧下发类似 `skipSiblingsOn` 的超时语义。
 
 ## 版本协商（弱匹配）

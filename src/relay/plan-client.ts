@@ -200,6 +200,14 @@ export function reportDroppedCount(): number {
   return reportFailures.count;
 }
 
+// 每次尝试失败都留一行：中心拒绝（带状态码）与网络/超时（带错误名）是两种完全不同的故障，
+// 只在最后打一行「dropped」会把「中心回了 404」与「连不上中心」混在一起 —— 排查
+// 「report RTT 一直为 `—`」时这行是唯一的现场。不含 body / token / URL。
+function describeReportFailure(err: unknown): string {
+  const text = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  return text.slice(0, 200);
+}
+
 export function sendReport(deviceToken: string, payload: ReportPayload): void {
   // 桶快照只取一次：重试复用同一份（中心覆盖写，重传不会重复累加）
   const body: ReportPayload = { ...payload, centerRtt: rttSnapshot() };
@@ -213,9 +221,18 @@ export function sendReport(deviceToken: string, payload: ReportPayload): void {
     setTimeout(() => {
       void postCenter("/api/device/report", body, deviceToken, "report")
         .then((res) => {
-          if (!res.ok) attempt(index + 1);
+          if (res.ok) return;
+          console.warn(
+            `[relay] report attempt ${index + 1}/${delays.length} rejected: status ${res.status} (plan ${payload.planId})`
+          );
+          attempt(index + 1);
         })
-        .catch(() => attempt(index + 1));
+        .catch((err) => {
+          console.warn(
+            `[relay] report attempt ${index + 1}/${delays.length} failed: ${describeReportFailure(err)} (plan ${payload.planId})`
+          );
+          attempt(index + 1);
+        });
     }, delays[index]).unref?.();
   };
   attempt(0);

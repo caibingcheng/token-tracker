@@ -7,7 +7,7 @@ vi.mock("./plan-client", async (importOriginal) => {
   return { ...actual, sendReport: vi.fn() };
 });
 
-import { executePlan } from "./executor";
+import { executePlan, resetInFlightForTest } from "./executor";
 import { sendReport } from "./plan-client";
 import type { PlanWire } from "./plan-client";
 import { generateDeviceKeypair, sealLease } from "@/lib/gateway/lease";
@@ -102,18 +102,20 @@ function jsonResponse(status: number, body: unknown): Response {
 
 const request = () => new Request("http://relay.local/v1/chat/completions", { method: "POST" });
 
-function call(plan: PlanWire, prepared = preparedOf(), req = request()) {
+function call(plan: PlanWire, prepared = preparedOf(), req = request(), requestId?: string) {
   return executePlan({
     plan,
     deviceToken: "dt-test",
     devicePrivateKeyPem: keypair.privateKeyPem,
     prepared,
     request: req,
+    requestId,
   });
 }
 
 beforeEach(() => {
   sendReportMock.mockClear();
+  resetInFlightForTest();
 });
 
 afterEach(() => {
@@ -482,6 +484,65 @@ describe("executePlan", () => {
     expect(report.winner).toEqual({ hopIndex: 0, upstreamId: 1, keyId: 11 });
     expect(report.failures).toHaveLength(1);
     expect(report.failures[0]).toMatchObject({ status: 429 });
+  });
+
+  it("卡顿探针：请求超过 60s 未收尾就打一行带 stage 的日志，收尾时再打一行慢请求总账", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // 上游永不回响应头（幽灵请求 / 挂死的典型形态）
+      setOutboundFetchImpl(() => new Promise<Response>(() => {}));
+      void call(planOf([hopOf()]), preparedOf(), request(), "r1");
+      void call(planOf([hopOf()]), preparedOf(), request(), "r2");
+      await vi.advanceTimersByTimeAsync(125_000);
+      const lines = warn.mock.calls.map((c) => String(c[0]));
+      expect(lines.filter((l) => l.includes("still running after")).length).toBe(4);
+      // 行里带请求关联 id、在飞总数与最老一条的年龄（幽灵堆积能被看见）
+      expect(lines.join("\n")).toMatch(
+        /rid=r1 still running after 2m \(in flight 2, oldest 120s\): waiting-headers hop 0 up1 attempt 1\/2/
+      );
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("卡顿探针：正常请求不产生任何 still running 日志", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      setOutboundFetchImpl(async () =>
+        jsonResponse(200, { choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } })
+      );
+      await call(planOf([hopOf()]));
+      expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).not.toMatch(/still running/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("卡顿探针：卡了很久但最终成功的请求，收尾时补一行慢请求总账", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      setOutboundFetchImpl(
+        () =>
+          new Promise<Response>((resolve) =>
+            setTimeout(
+              () => resolve(jsonResponse(200, { choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } })),
+              90_000
+            )
+          )
+      );
+      const done = call(planOf([hopOf()]), preparedOf(), request(), "r9");
+      await vi.advanceTimersByTimeAsync(95_000);
+      expect((await done).status).toBe(200);
+      const lines = warn.mock.calls.map((c) => String(c[0]));
+      expect(lines.filter((l) => l.includes("still running after"))).toHaveLength(1);
+      expect(lines.join("\n")).toMatch(/rid=r9 slow request: 90s total, status=ok/);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("continueOn 不含 network：网络失败终止全链，不试后续 hop", async () => {

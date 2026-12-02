@@ -36,6 +36,8 @@ export interface ExecuteOptions {
   request: Request;
   /** 流式空闲超时（来自 plan.policy，缺省 30min） */
   streamIdleTimeoutMs?: number;
+  /** 请求级关联 id（日志用；缺省 "local"） */
+  requestId?: string;
   /** /pair 页展示「最近一次 plan 结果」用 */
   onOutcome?: (label: string) => void;
 }
@@ -56,6 +58,13 @@ const DEFAULT_CONTINUE_ON = ["401", "403", "404", "429", "5xx", "network", "time
 const DEFAULT_SKIP_SIBLINGS_ON = ["403", "404"];
 const DEFAULT_RETRIES = 2;
 
+// 卡顿探针：请求超过阈值仍未收尾时，每 60s 打一行带 stage 的日志。
+// 它不改任何行为（只观测）。存在的理由：「无限期不结束」的路径——上游只发 SSE 心跳不发内容
+// （bodyTimeout 与 pump 的空闲计时器都按「两次 read 之间」计时）、客户端放弃后 abort 没传播
+// 到 relay 的幽灵请求——在日志里必须现形，否则事后无从判断。正常请求一行都不会打。
+const STALL_WARN_INTERVAL_MS = 60_000;
+const STALL_WARN_MAX_LINES = 20;
+
 // undici 抛的超时错误名：这些都属于「连上了但没按时给出东西」，不是网络不可达。
 // 以前只认 "TimeoutError"，于是 HeadersTimeoutError（首字节 300s 超时）被记成 network，
 // 又因为 plan 的 continueOn 含 network → 同一个 key 再等一轮，卡顿时长翻倍。
@@ -66,15 +75,27 @@ function classifyFailureCause(err: unknown): "timeout" | "network" {
   return name && TIMEOUT_ERROR_NAMES.has(name) ? "timeout" : "network";
 }
 
+// 在飞请求登记表：rid → 开始时间。只用于日志（数量 + 最老一条的年龄）。
+// finish 里删；executePlan 包了一层 wrapper，抛错路径也会删，不会留幽灵条目。
+const inFlight = new Map<string, number>();
+
+function inFlightLine(now = Date.now()): string {
+  if (inFlight.size === 0) return "in flight 0";
+  let oldest = now;
+  for (const startedAt of inFlight.values()) if (startedAt < oldest) oldest = startedAt;
+  return `in flight ${inFlight.size}, oldest ${Math.round((now - oldest) / 1000)}s`;
+}
+
 // hop 尝试结果一行日志（不含 URL / key / body）：卡顿时这是唯一的现场证据。
 function logHopAttempt(
+  rid: string,
   hop: PlanHopWire,
   attempt: number,
   elapsedMs: number,
   detail: string
 ): void {
   console.warn(
-    `[relay] hop ${hop.hopIndex} up${hop.upstreamId} #${attempt + 1}/${hop.retries}: ${detail} (${elapsedMs}ms)`
+    `[relay] rid=${rid} hop ${hop.hopIndex} up${hop.upstreamId} #${attempt + 1}/${hop.retries}: ${detail} (${elapsedMs}ms)`
   );
 }
 
@@ -250,7 +271,24 @@ async function bufferRetained(resp: Response): Promise<{ bytes: Uint8Array; head
   return { bytes: merged, headers: resp.headers, status: resp.status };
 }
 
+/** 仅测试用：清空在飞登记表（模块级，避免用例之间互相影响） */
+export function resetInFlightForTest(): void {
+  inFlight.clear();
+}
+
 export async function executePlan(opts: ExecuteOptions): Promise<Response> {
+  const rid = opts.requestId ?? "local";
+  inFlight.set(rid, Date.now());
+  try {
+    return await runPlan(opts, rid);
+  } catch (err) {
+    // 抛错路径（如非法 status 去构造 Response）也要销账，否则 in-flight 会虚高
+    inFlight.delete(rid);
+    throw err;
+  }
+}
+
+async function runPlan(opts: ExecuteOptions, rid: string): Promise<Response> {
   const { plan, prepared: rawPrepared, request } = opts;
   // body 改写指令由中心下发（plan.injectIncludeUsage）；旧中心不下发时按本地同一条规则
   // 兜底（弱匹配），否则新 relay + 旧中心会退回大量 no_usage。 /raw 先剥前缀，
@@ -262,6 +300,20 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
   const prepared = injectIncludeUsage ? ensureIncludeUsage(rawPrepared) : rawPrepared;
   const hops = plan.hops.map(normalizeHop);
   const startTime = Date.now();
+  // 探针：stage 表示当前卡在哪一步；watchdog 每分钟把它打出来（finish 里清掉）
+  const trace = { stage: "dispatch", chunks: 0, contentTokens: 0 };
+  let watchdogLines = 0;
+  const watchdog = setInterval(() => {
+    if (watchdogLines >= STALL_WARN_MAX_LINES) return;
+    watchdogLines += 1;
+    // chunks / content 是区分「上游只发 SSE 心跳」与「真的在吐内容但客户端慢」的关键：
+    // chunks 在涨而 content 不涨 = 只有心跳/注释帧（永不收尾的典型形态）
+    const flow = trace.chunks > 0 ? ` chunks=${trace.chunks} content=${trace.contentTokens}` : "";
+    console.warn(
+      `[relay] rid=${rid} still running after ${watchdogLines}m (${inFlightLine()}): ${trace.stage}${flow} (plan ${plan.planId.slice(0, 8)})`
+    );
+  }, STALL_WARN_INTERVAL_MS);
+  watchdog.unref?.();
   const failures: Failure[] = [];
   let retained: { bytes: Uint8Array; headers: Headers; status: number } | null = null;
   // 保留响应来自哪个 hop（全链耗尽时用它写零 token 的 no_usage 记录，与直连同口径）
@@ -271,6 +323,16 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
   let skipUpstream: number | null = null;
 
   const finish: FinishFn = (status, winner, usage, extra) => {
+    clearInterval(watchdog);
+    inFlight.delete(rid);
+    if (watchdogLines > 0) {
+      // 慢请求（超过探针阈值）也留一行总账：区分「卡了但最终成功」与「永远不收尾」
+      console.warn(
+        `[relay] rid=${rid} slow request: ${Math.round((Date.now() - startTime) / 1000)}s total, status=${
+          extra?.label ?? status
+        }`
+      );
+    }
     const payload: ReportPayload = {
       planId: plan.planId,
       status,
@@ -294,18 +356,18 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
     });
     if (!lease || isLeaseExpired(lease)) {
       // lease 解不开/过期：本端问题，不算上游失败（不参与健康判定）
-      console.warn(`[relay] hop ${hop.hopIndex}: lease unavailable or expired`);
+      console.warn(`[relay] rid=${rid} hop ${hop.hopIndex}: lease unavailable or expired`);
       continue;
     }
     if (lease.requiresPrivateNetwork && !privateUpstreamsAllowed()) {
-      console.warn(`[relay] hop ${hop.hopIndex}: private upstream blocked by local policy`);
+      console.warn(`[relay] rid=${rid} hop ${hop.hopIndex}: private upstream blocked by local policy`);
       continue;
     }
     try {
       assertOutboundUrlAllowed(lease.url, "upstream");
       if (lease.proxyUrl) assertOutboundUrlAllowed(lease.proxyUrl, "proxy");
     } catch {
-      console.warn(`[relay] hop ${hop.hopIndex}: outbound URL rejected`);
+      console.warn(`[relay] rid=${rid} hop ${hop.hopIndex}: outbound URL rejected`);
       continue;
     }
 
@@ -313,6 +375,7 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
     for (let attempt = 0; attempt < hop.retries; attempt++) {
       let resp: Response;
       const attemptStartedAt = Date.now();
+      trace.stage = `waiting-headers hop ${hop.hopIndex} up${hop.upstreamId} attempt ${attempt + 1}/${hop.retries}`;
       try {
         resp = await outboundFetch(lease.url, {
           method: request.method,
@@ -327,6 +390,7 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
       } catch (err) {
         const cause = classifyFailureCause(err);
         logHopAttempt(
+          rid,
           hop,
           attempt,
           Date.now() - attemptStartedAt,
@@ -352,7 +416,7 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
 
       if (is3xx(resp.status)) {
         // 手动模式：3xx 一律视为失败（防 key 跨源泄露），不跟随、不保留
-        logHopAttempt(hop, attempt, Date.now() - attemptStartedAt, `status ${resp.status}`);
+        logHopAttempt(rid, hop, attempt, Date.now() - attemptStartedAt, `status ${resp.status}`);
         failures.push({
           hopIndex: hop.hopIndex,
           upstreamId: hop.upstreamId,
@@ -366,7 +430,7 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
       }
 
       if (is2xx(resp.status)) {
-        return await passThroughSuccess(resp, hop, { ...opts, prepared }, finish, startTime);
+        return await passThroughSuccess(resp, hop, { ...opts, prepared }, finish, startTime, trace);
       }
 
       failures.push({
@@ -377,7 +441,7 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
         bodyKind: bodyKindOf(resp.headers),
         cause: "http",
       });
-      logHopAttempt(hop, attempt, Date.now() - attemptStartedAt, `status ${resp.status}`);
+      logHopAttempt(rid, hop, attempt, Date.now() - attemptStartedAt, `status ${resp.status}`);
       if (matchesCondition(hop.continueOn, resp.status)) {
         // 保留规则（与直连 fallbackBusinessResponse 同口径）：
         // - last-4xx：只保留 403/404（401/429/5xx 直连都 cancel 掉了）
@@ -386,6 +450,7 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
           resp.status !== 401 &&
           (hop.passthrough === "last-business" || resp.status === 403 || resp.status === 404);
         if (keep) {
+          trace.stage = `reading-error-body hop ${hop.hopIndex} up${hop.upstreamId}`;
           retained = await bufferRetained(resp);
           retainedBy = { hopIndex: hop.hopIndex, upstreamId: hop.upstreamId, keyId: hop.keyId };
         } else await resp.body?.cancel().catch(() => {});
@@ -400,6 +465,7 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
       // 直连在这个 4xx 透传路径上会写一条零 token 的 no_usage 记录，relay 用同样形状的
       // report 复现（usage 全零 + hasUsage:false + winner = 该 hop）。
       const passthrough = await bufferRetained(resp);
+      trace.stage = `passthrough hop ${hop.hopIndex} up${hop.upstreamId}`;
       finish(
         "failed",
         { hopIndex: hop.hopIndex, upstreamId: hop.upstreamId, keyId: hop.keyId },
@@ -443,7 +509,8 @@ async function passThroughSuccess(
   hop: PlanHopWire,
   opts: ExecuteOptions,
   finish: FinishFn,
-  startTime: number
+  startTime: number,
+  trace: { stage: string; chunks: number; contentTokens: number }
 ): Promise<Response> {
   const { prepared } = opts;
   const winner = { hopIndex: hop.hopIndex, upstreamId: hop.upstreamId, keyId: hop.keyId };
@@ -473,6 +540,7 @@ async function passThroughSuccess(
   if (isStreaming) {
     const protocol = prepared.protocol;
     const extractor = new StreamUsageExtractor(protocol);
+    trace.stage = `streaming hop ${hop.hopIndex} up${hop.upstreamId}`;
     const rewriter = virtualModel ? createSseModelRewriter(protocol, virtualModel) : null;
     const reader = resp.body.getReader();
     const idleTimeoutMs = opts.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
@@ -518,6 +586,8 @@ async function passThroughSuccess(
               if (done) break;
               if (ttftMs === null) ttftMs = Date.now() - startTime;
               extractor.feed(value);
+              trace.chunks += 1;
+              trace.contentTokens = extractor.contentTokens;
               controller.enqueue(rewriter ? rewriter.transform(value) : value);
             }
             if (rewriter) {
@@ -576,6 +646,7 @@ async function passThroughSuccess(
       : MAX_NON_STREAMING_RESPONSE_BYTES;
   const chunks: Uint8Array[] = [];
   let total = 0;
+  trace.stage = `buffering hop ${hop.hopIndex} up${hop.upstreamId}`;
   const reader = resp.body.getReader();
   try {
     for (;;) {
