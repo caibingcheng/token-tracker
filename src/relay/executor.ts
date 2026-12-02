@@ -56,6 +56,28 @@ const DEFAULT_CONTINUE_ON = ["401", "403", "404", "429", "5xx", "network", "time
 const DEFAULT_SKIP_SIBLINGS_ON = ["403", "404"];
 const DEFAULT_RETRIES = 2;
 
+// undici 抛的超时错误名：这些都属于「连上了但没按时给出东西」，不是网络不可达。
+// 以前只认 "TimeoutError"，于是 HeadersTimeoutError（首字节 300s 超时）被记成 network，
+// 又因为 plan 的 continueOn 含 network → 同一个 key 再等一轮，卡顿时长翻倍。
+const TIMEOUT_ERROR_NAMES = new Set(["TimeoutError", "HeadersTimeoutError", "BodyTimeoutError"]);
+
+function classifyFailureCause(err: unknown): "timeout" | "network" {
+  const name = (err as { name?: string } | null)?.name;
+  return name && TIMEOUT_ERROR_NAMES.has(name) ? "timeout" : "network";
+}
+
+// hop 尝试结果一行日志（不含 URL / key / body）：卡顿时这是唯一的现场证据。
+function logHopAttempt(
+  hop: PlanHopWire,
+  attempt: number,
+  elapsedMs: number,
+  detail: string
+): void {
+  console.warn(
+    `[relay] hop ${hop.hopIndex} up${hop.upstreamId} #${attempt + 1}/${hop.retries}: ${detail} (${elapsedMs}ms)`
+  );
+}
+
 function normalizeHop(hop: PlanHopWire): Required<PlanHopWire> {
   return {
     ...hop,
@@ -290,6 +312,7 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
     const body = rewriteBodyModel(prepared, hop.realModel);
     for (let attempt = 0; attempt < hop.retries; attempt++) {
       let resp: Response;
+      const attemptStartedAt = Date.now();
       try {
         resp = await outboundFetch(lease.url, {
           method: request.method,
@@ -302,7 +325,13 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
           signal: hop.timeoutMs ? AbortSignal.timeout(hop.timeoutMs) : request.signal,
         } as never);
       } catch (err) {
-        const cause = (err as { name?: string })?.name === "TimeoutError" ? "timeout" : "network";
+        const cause = classifyFailureCause(err);
+        logHopAttempt(
+          hop,
+          attempt,
+          Date.now() - attemptStartedAt,
+          `${cause}: ${err instanceof Error ? err.message : String(err)}`
+        );
         failures.push({
           hopIndex: hop.hopIndex,
           upstreamId: hop.upstreamId,
@@ -311,6 +340,10 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
           bodyKind: null,
           cause,
         });
+        // 首字节/整体超时：这个 (upstream, key) 已经证明「连上了但迟迟不给东西」，
+        // 同一 key 再等一轮只会把客户端卡更久 → 直接换下一个 hop（不再重试同一个 key）。
+        // 要不要继续试后续 hop 仍由 plan 的 continueOn 决定。
+        if (cause === "timeout") break;
         // 重试决策读 plan 字段（与状态码同一条路径）：continueOn 不含该 cause 时
         // plan 决定终止全链（无响应可透传，与 4xx-other 口径同）。
         if (!matchesCondition(hop.continueOn, -1, cause)) break hopLoop;
@@ -319,6 +352,7 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
 
       if (is3xx(resp.status)) {
         // 手动模式：3xx 一律视为失败（防 key 跨源泄露），不跟随、不保留
+        logHopAttempt(hop, attempt, Date.now() - attemptStartedAt, `status ${resp.status}`);
         failures.push({
           hopIndex: hop.hopIndex,
           upstreamId: hop.upstreamId,
@@ -343,6 +377,7 @@ export async function executePlan(opts: ExecuteOptions): Promise<Response> {
         bodyKind: bodyKindOf(resp.headers),
         cause: "http",
       });
+      logHopAttempt(hop, attempt, Date.now() - attemptStartedAt, `status ${resp.status}`);
       if (matchesCondition(hop.continueOn, resp.status)) {
         // 保留规则（与直连 fallbackBusinessResponse 同口径）：
         // - last-4xx：只保留 403/404（401/429/5xx 直连都 cancel 掉了）

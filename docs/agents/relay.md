@@ -139,7 +139,16 @@ RELAY_STATE_PATH / RELAY_DEVICE_NAME / RELAY_PAIR_PAGE / ALLOW_PRIVATE_UPSTREAMS
 - **上报**：每次 report 带 `centerRtt = [上一分钟已闭合桶, 当前分钟实时桶] × kind`（≤4 项）。report 自己的 RTT 只能在响应回来后才知道，所以它总在**下一次** report 里才被带上去（最后一次若之后无请求就留在内存里过时失效）；plan 的 RTT 无滞后。无流量 → 空数组，中心不写行。
 - **落库**：中心 `device_latency_buckets` 覆盖写（主键 device_id+kind+bucket_start），report 重试重传幂等；解析逐条自校验（分钟对齐、5h 窗口内、count/sum/max 自洽），非法项静默丢弃，绝不让 RTT 数据让一次成功的 report 失败。
 - **展示**：`/admin/devices` 的 `RTT (5h)` 列 —— plan 的 `latestMs` + `avg/max` 两行，report 的值在 tooltip；移动卡片显示 `latest (avg x / max y)`。无样本显示 `—`（不是 0ms）。不做折线图：窗口内大多数分钟没有样本，稀疏散点的信息量不如三个数字。
-- **relay 侧即时可见**：`/pair` 页的 `Latency` 行（`latestRtt(kind)` = 最新桶的 `lastMs`，5s 自刷），与上报给中心的是同一份内存采样，不额外测量。
+- **relay 侧即时可见**：`/pair` 页的 `Latency` 行（`latestRtt(kind)` = 最新桶的 `lastMs`，5s 自刷），与上报给中心的是同一份内存采样，不额外测量。**`report` 长期是 `—` 只有一种含义：窗口内没有任何一次 report 拿到响应**——请求卡在取上游响应时走不到 `finish()`，也就不会发 report。它与 `relay_gap_count` 同时增长时，去看下一节的「首字节超时」。
+
+## 首字节超时（响应头之前）
+
+流式 hop 的 `timeoutMs` 是 `null`（流式响应总时长不可限），而 `pump()` 的空闲超时只在**收到响应头之后**生效——「TCP 连上了但一个字节都不回」这段空档历史上只能落到 undici 的 `headersTimeout` 默认值 **300s**：期间客户端收不到任何字节，请求也走不到 `finish()`（无 report → report RTT 一直是 `—`；plan 10min 后过期 → `relay_gap_count` 增长）。注意另一个同源偏差：即使拿到了头，`policy.streamIdleTimeoutMinutes`（默认 30min）也**不会真的生效**，undici 的 `bodyTimeout` 300s 会先抛出 `BodyTimeoutError`——所以流式 chunk 间隔的实际上限也是 5min，且被记为 `stream_interrupted` 而不是空闲超时。
+
+- `proxy-dispatcher.ts` 的 `OUTBOUND_HEADERS_TIMEOUT_MS = 120_000` 注入到直连 Agent / sync Agent / ProxyAgent，把这段压到 2 分钟内（中心直连同样受益）。非流式的 60s `AbortSignal` 先于它触发，不受影响。
+- `executor.ts` 把 `TimeoutError` / `HeadersTimeoutError` / `BodyTimeoutError` 统一归 `cause: "timeout"`（以前只认第一个，`HeadersTimeoutError` 落到 `network` 又因 plan 的 `continueOn` 含 `network` 而同 key 再等一轮，卡顿时长翻倍），并规定 **timeout 不重试同一个 key**：直接换下一个 hop；要不要继续试后续 hop 仍由 plan 的 `continueOn` 决定。
+- 每个失败的 hop 尝试打一行 `[relay] hop N upX #a/r: <status|cause> (Xms)`（不含 URL / key / body）。卡顿期间 relay 日志不再是一片空白。
+- 已知限制：同一 upstream 有多个 key 时仍会逐个 hop 试（每个各有一次 120s 上限）；要「一次超时就跳过该 upstream 的剩余 key」，需要 plan 侧下发类似 `skipSiblingsOn` 的超时语义。
 
 ## 版本协商（弱匹配）
 
@@ -168,6 +177,7 @@ plan 请求带 `relayVersion`，中心维护 `MIN_RELAY_VERSION`（`src/routes/a
 | `502 upstream_error` | 全链失败且无可透传的 4xx | 看 relay 日志（不回显内网地址/上游名） |
 | 全部记录都是 `no_usage`（无 token） | relay 未注入 `stream_options.include_usage`，也未做估算兑底（旧版 relay 两件都没做）；或上游确实不发 usage 且估算合计为 0 | relay 与中心同批升级（report 的 `usage.estimated` 由中心转成 `status='estimated'`） |
 | 中断请求在 Records 里完全看不到 | 旧版 relay 中断时 `usage: null`、中心整行丢弃（直连会写零 token 状态行） | 同批升级；新版上报零 token + 中断 status |
+| 客户端几分钟收不到任何字节，`/pair` 页 report latency 长期 `—`，`relay_gap_count` 增长 | 上游连上了但不回响应头（中转挂死 / 连接黑洞）：请求卡在取响应头，走不到 `finish()` → 无 report、plan 10min 后过期计入 gap | 看 relay 日志的 `hop N upX ...: timeout` 定位具体 upstream；单次等待已被 `OUTBOUND_HEADERS_TIMEOUT_MS` 收敛到 120s，仍慢说明是多个 key/hop 逐个超时 |
 | `relay_gap_count` 增长 | relay 崩溃/断网导致 report 丢失 | 丢失即丢失（无本地库）；该 vk 配额最多紧 10 分钟 |
 
 ## 安全边界（必须知道）

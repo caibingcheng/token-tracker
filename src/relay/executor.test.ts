@@ -167,6 +167,40 @@ describe("executePlan", () => {
     expect(report.failures.filter((f: any) => f.upstreamId === 1)).toHaveLength(2);
   });
 
+  it("首字节超时（HeadersTimeoutError）记 cause=timeout，不再重试同一 key", async () => {
+    const urls: string[] = [];
+    setOutboundFetchImpl(async (input: unknown) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes("u1.")) {
+        const err = new Error("Headers Timeout Error");
+        err.name = "HeadersTimeoutError";
+        throw err;
+      }
+      return jsonResponse(200, {
+        choices: [],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      });
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // retries=2 且 continueOn 含 timeout：旧逻辑会再等一轮同一个 key
+      const res = await call(planOf([hopOf(), hopOf({ hopIndex: 1, upstreamId: 2, keyId: 21 })]));
+      expect(res.status).toBe(200);
+      expect(urls.filter((u) => u.includes("u1."))).toHaveLength(1);
+      const report = sendReportMock.mock.calls[0]![1] as any;
+      expect(report.failures).toEqual([
+        { hopIndex: 0, upstreamId: 1, keyId: 11, status: null, bodyKind: null, cause: "timeout" },
+      ]);
+      // 日志要能定位到具体 hop 与原因
+      expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toMatch(
+        /hop 0 up1 #1\/2: timeout: Headers Timeout Error \(\d+ms\)/
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("3xx 一律视为失败，不跟随、不保留", async () => {
     let calls = 0;
     setOutboundFetchImpl(async () => {

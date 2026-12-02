@@ -12,8 +12,17 @@ const MAX_PROXY_AGENTS = 50;
 
 const proxyAgentCache = new Map<string, Dispatcher>();
 
+// 「TCP/TLS 连上了，但一个字节都不回」的现实兜底。
+// undici 默认 headersTimeout = 300s：那 5 分钟里流式请求既没有 relay/中心侧的显式计时器
+// （流式 hop 的 signal 只有客户端自己的），客户端也收不到任何字节 —— 表现为「几分钟没回应」，
+// 且请求走不到收尾 → 不产 report → relay_gap_count 增长。120s 是「深思考模型首字节」
+// 与「上游挂死」之间的折中。非流式另有 60s 的 AbortSignal（先撞它），不受这里影响。
+// 详见 docs/agents/relay.md「首字节超时」。
+export const OUTBOUND_HEADERS_TIMEOUT_MS = 120_000;
+
 export interface ProxyAgentOptionsInput {
   uri: string;
+  headersTimeout: number;
   // undici ProxyAgent：proxyTls 用于「客户端 → 代理主机」这条连接（internal buildConnector
   // 把其中的 lookup 直接透传给 net/tls.connect），requestTls 用于隧道内到目标的那段 TLS
   // （socket 已建，不再做 DNS），因此防 rebinding 要挂在 proxyTls.lookup 上。
@@ -25,6 +34,7 @@ export function buildProxyAgentOptions(proxyUrl: string): ProxyAgentOptionsInput
   return {
     uri: proxyUrl,
     proxyTls: { lookup: createGuardedLookup() },
+    headersTimeout: OUTBOUND_HEADERS_TIMEOUT_MS,
   };
 }
 
@@ -53,7 +63,10 @@ let syncAgent: Agent | null = null;
 // 直连 Agent：连接时地址校验挂在 connect.lookup 上，校验地址 = 实际建连地址
 export function getDirectDispatcher(): Dispatcher {
   if (!directAgent) {
-    directAgent = new Agent({ connect: { lookup: createGuardedLookup() } });
+    directAgent = new Agent({
+      connect: { lookup: createGuardedLookup() },
+      headersTimeout: OUTBOUND_HEADERS_TIMEOUT_MS,
+    });
   }
   return directAgent;
 }
@@ -62,7 +75,10 @@ export function getDirectDispatcher(): Dispatcher {
 // 私网/元数据地址照旧拦截 —— 不为 sync 全面放开私网
 export function getSyncDispatcher(): Dispatcher {
   if (!syncAgent) {
-    syncAgent = new Agent({ connect: { lookup: createGuardedLookup(undefined, { allowLoopback: true }) } });
+    syncAgent = new Agent({
+      connect: { lookup: createGuardedLookup(undefined, { allowLoopback: true }) },
+      headersTimeout: OUTBOUND_HEADERS_TIMEOUT_MS,
+    });
   }
   return syncAgent;
 }
