@@ -1,11 +1,21 @@
-// relay ⇄ 中心 的往返延迟（RTT）：5h 窗口 × 1min tick，aggregate 在 relay 算完再上报。
+// relay 侧延迟样本（plan/report 往返、upstream 首字节、端到端首字节）：
+// 5h 窗口 × 1min tick，aggregate 在 relay 算完再上报。
 //
 // 为什么只存内存：与 lastPlanOutcome 同类，重启清零可接受（中心侧已存的桶不受影响）；
 // 落盘会把 relay.state.json 从「配对凭证」变成「时序数据」，权限与轮转语义都变复杂。
 //
 // 上报口径（见 plan-client.sendReport）：每次 report 带上「上一分钟已闭合桶 + 当前分钟实时桶」，
 // 中心按 (deviceId, kind, bucketStart) 覆盖写 —— 已闭合桶内容不再变化，重传天然幂等。
-export type RttKind = "plan" | "report";
+// 本地四类样本：
+// - plan / report：relay ⇄ 中心的一次往返
+// - upstream：真正发往上游 → 收到响应头（真实 upstream 首字节）
+// - e2e：客户端请求到达 relay → 收到上游响应头（客户感知首字节，含客户端上传 body 与 plan 往返）
+// **但只上报 plan / report**：中心只关心 host↔relay 这段链路，首字节类只在本地 /pair 页可见。
+export const RTT_KINDS = ["plan", "report", "upstream", "e2e"] as const;
+export type RttKind = (typeof RTT_KINDS)[number];
+
+/** 上报给中心的 kind（中心只落这两种；其余进 report 也会被中心白名单丢弃） */
+export const REPORTED_RTT_KINDS = ["plan", "report"] as const satisfies readonly RttKind[];
 
 /** 展示窗口：5h */
 export const RTT_WINDOW_MS = 5 * 60 * 60 * 1000;
@@ -34,6 +44,8 @@ interface Bucket {
 const store: Record<RttKind, Map<number, Bucket>> = {
   plan: new Map(),
   report: new Map(),
+  upstream: new Map(),
+  e2e: new Map(),
 };
 
 function bucketStart(now: number): number {
@@ -60,11 +72,15 @@ export function recordRtt(kind: RttKind, ms: number, now = Date.now()): void {
 /**
  * 待上报的桶快照：上一分钟（已闭合，值稳定）+ 当前分钟（实时，下一次通信会覆盖刷新）。
  * 只在两个桶有样本时返回；无流量 → 空数组（中心不写任何行）。
+ * 默认只取上报子集（plan/report）；传 RTT_KINDS 可拿到含首字节类的完整快照（仅测试用）。
  */
-export function rttSnapshot(now = Date.now()): RttBucketWire[] {
+export function rttSnapshot(
+  now = Date.now(),
+  kinds: readonly RttKind[] = REPORTED_RTT_KINDS
+): RttBucketWire[] {
   const current = bucketStart(now);
   const out: RttBucketWire[] = [];
-  for (const kind of ["plan", "report"] as const) {
+  for (const kind of kinds) {
     for (const start of [current - RTT_TICK_MS, current]) {
       const bucket = store[kind].get(start);
       if (bucket) out.push({ kind, start, ...bucket });
@@ -75,7 +91,7 @@ export function rttSnapshot(now = Date.now()): RttBucketWire[] {
 
 /**
  * 展示用：该 kind 最新一个桶的 lastMs（窗口内无样本 → null）。
- * 与 rttSnapshot 同一份内存数据 —— 页面上的数字就是上报给中心的数，不额外采样。
+ * 与上报给中心的是同一份内存采样（plan/report 上报，upstream/e2e 仅本页可看），不额外测量。
  */
 export function latestRtt(kind: RttKind, now = Date.now()): number | null {
   const cutoff = bucketStart(now) - RTT_WINDOW_MS;
@@ -91,6 +107,5 @@ export function latestRtt(kind: RttKind, now = Date.now()): number | null {
 
 /** 仅测试用：清空缓冲 */
 export function resetRttForTest(): void {
-  store.plan.clear();
-  store.report.clear();
+  for (const kind of RTT_KINDS) store[kind].clear();
 }

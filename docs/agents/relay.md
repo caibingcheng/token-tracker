@@ -130,16 +130,27 @@ RELAY_STATE_PATH / RELAY_DEVICE_NAME / RELAY_PAIR_PAGE / ALLOW_PRIVATE_UPSTREAMS
 - **responses 子资源**（`/v1/responses/{id}…`）与 `GET */models` 由 plan 分别给出「全 openai upstream 无状态遍历链」与「模型快照」，relay 本地返回，不需要 307 回中心。
 - **内存红线（流式不能漏出站 abort 监听器）**：入站的 `request.signal` 是长寿命的（请求结束也不 abort），而 undici 的 `requestFinalizer` 会把 `{signal, abort}` 当**强引用持有值**钉住到请求被回收为止。往这个 signal 上挂的监听器闭包一旦留着（旧版 `executor.ts` 就这么干），闭包里的 `prepared`（含 1.5MB+ 请求体）与整个 `ExecuteOptions` 就永远不可回收：RSS 按请求体大小线性涨（实测 1000 条请求 = 3GB，且 GC 不回），堆却很小，最后任意大 `JSON.parse` 撞上 `--max-old-space-size` 报 OOM。**规则：挂到 `opts.request.signal` 上的监听器必须在 `pump().finally()` 与 `cancel()` 里 `removeEventListener`**（`detachAbort()`）。
 
-## 链路延迟（relay ⇄ center RTT）
+## 链路延迟（relay ⇄ center RTT 与首字节）
 
-测的是 **relay 发出 → 中心响应头到达**，不是上游延迟（上游延迟已有 `token_records.latency_ms` / `ttft_ms`）。
+四个 `kind`，都在 `src/relay/latency.ts` 的同一份 5h × 1min 内存桶里聚合。**只有前两个上报给中心**，首字节类只在 relay 本地 `/pair` 页可见（中心只关心 host↔relay 这段链路）：
 
-- **采样点**：`plan-client.postCenter()`，两个调用都记（`kind` 区分）：`plan`（含中心 `buildPlan()` + lease seal 耗时，是客户端实感那段）与 `report`（回执链路）。`pair/*` 不记。
+| kind | 起点 | 终点 | 上报 | 含义 |
+|---|---|---|---|---|
+| `plan` | `postCenter()` 发出 plan | 中心响应头到达 | ✅ | 一次 plan 往返（含中心 `buildPlan()` + lease seal） |
+| `report` | `postCenter()` 发出 report | 中心响应头到达 | ✅ | 回执链路（滞后一轮上报） |
+| `upstream` | `executor.ts` 的 `attemptStartedAt`（`outboundFetch` 调用前） | 响应头到达 | ❌ | 真实 upstream 首字节（不含 plan、不含客户端上传） |
+| `e2e` | `main.ts` `handleProxy()` 入口 `receivedAt` | 响应头到达 | ❌ | **客户端感知的首字节**（含客户端上传 body + plan 往返 + 转发） |
+
+- **只统计最终交给客户端的那个响应**：换 hop 的失败尝试只进 report 的 `failures`，不产生延迟样本。retained 兜底透传（全链耗尽后回放最后一份 4xx）也不采样——那份 headers 在若干跳之前就到了，算进来是个无意义的数。因此恒有 `e2e ≥ upstream + plan`，差值就是「花在等中心/换 hop 上」的部分。
+- **终点是响应头，不是首个内容 chunk**：后者已有 `token_records.ttft_ms`（流式才有），两者不能直接比——上游「先发头再憋内容」在 `ttft_ms − upstream` 上才看得出来。
+- **与 `latency_ms` / `ttft_ms` 的口径差异（有意保留）**：那两列的 relay 版本起点在 **plan 之后**（`executor.ts` 的 `startTime`），所以历史行里 relay 的 `ttft_ms` 天然比直连少一次 plan RTT；`e2e` 不参与那张表，也不改那两列的起点（改会让历史数据失去可比性）。
+- **采样点**：`plan`/`report` 在 `plan-client.postCenter()`，`pair/*` 不记；`upstream`/`e2e` 在 `executor.ts` 的 `sampleFirstReply()`（2xx 返回与 4xx 直接透传两处）。
 - **聚合**：relay 进程内 5h × 1min 桶（`src/relay/latency.ts`，300 桶/kind，纯内存，重启清零）。桶内只存 `count / sumMs / maxMs / lastMs` —— **原始样本不出 relay**。超时（15s fetch timeout throws）与负值/非有限值不计。
-- **上报**：每次 report 带 `centerRtt = [上一分钟已闭合桶, 当前分钟实时桶] × kind`（≤4 项）。report 自己的 RTT 只能在响应回来后才知道，所以它总在**下一次** report 里才被带上去（最后一次若之后无请求就留在内存里过时失效）；plan 的 RTT 无滞后。无流量 → 空数组，中心不写行。
-- **落库**：中心 `device_latency_buckets` 覆盖写（主键 device_id+kind+bucket_start），report 重试重传幂等；解析逐条自校验（分钟对齐、5h 窗口内、count/sum/max 自洽），非法项静默丢弃，绝不让 RTT 数据让一次成功的 report 失败。
-- **展示**：`/admin/devices` 的 `RTT (5h)` 列 —— plan 的 `latestMs` + `avg/max` 两行，report 的值在 tooltip；移动卡片显示 `latest (avg x / max y)`。无样本显示 `—`（不是 0ms）。不做折线图：窗口内大多数分钟没有样本，稀疏散点的信息量不如三个数字。
-- **relay 侧即时可见**：`/pair` 页的 `Latency` 行（`latestRtt(kind)` = 最新桶的 `lastMs`，5s 自刷），与上报给中心的是同一份内存采样，不额外测量。**`report` 长期是 `—` 只有一种含义：窗口内没有任何一次 report 拿到响应**——请求卡在取上游响应时走不到 `finish()`，也就不会发 report。它与 `relay_gap_count` 同时增长时，去看下一节的「首字节超时」。
+- **上报**：`rttSnapshot()` 默认只取 `REPORTED_RTT_KINDS = ["plan", "report"]`（首字节类进快照也会被中心白名单丢弃，所以干脆不发），每次 report 带 `centerRtt = [上一分钟已闭合桶, 当前分钟实时桶] × 2 kind`（无样本的 kind 不占位，正常 ≤4 项）。report 自己的 RTT 只能在响应回来后才知道，所以它总在**下一次** report 里才被带上去（最后一次若之后无请求就留在内存里过时失效）；plan 无滞后。无流量 → 空数组，中心不写行。
+- **落库**：中心 `device_latency_buckets` 覆盖写（主键 device_id+kind+bucket_start），report 重试重传幂等；解析逐条自校验（kind 白名单、分钟对齐、5h 窗口内、count/sum/max 自洽、单样本 60s 上限），非法项静默丢弃，绝不让 RTT 数据让一次成功的 report 失败。中心侧实现未因首字节指标改动 —— **旧中心 / 新 relay、新中心 / 旧 relay 都成立，不需要同批升级**。
+- **展示**：`/admin/devices` 的 `RTT (5h)` 列不变（plan 的 `latest/avg/max` + tooltip 里的 report）；首字节类不上报，所以**中心侧看不到**。要看首字节就看 relay 自己的 `/pair` 页。
+- **relay 侧即时可见**：`/pair` 页的 `Latency` 行（`latestRtt(kind)` = 最新桶的 `lastMs`，5s 自刷，顺序 `e2e · up · plan · report`），不额外测量。**`report` 长期是 `—` 只有一种含义：窗口内没有任何一次 report 拿到响应**——请求卡在取上游响应时走不到 `finish()`，也就不会发 report。它与 `relay_gap_count` 同时增长时，去看下一节的「首字节超时」。
+- **`e2e` / `upstream` 长期是 `—`** 只有一种含义：窗口内没有任何一次请求拿到上游响应头（全链失败 / 客户端全部中断）。这时先看 `relay_gap_count`，再看 hop 日志的 `timeout`。
 
 ## 首字节超时（响应头之前）
 

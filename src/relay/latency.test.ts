@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import {
   latestRtt,
+  RTT_KINDS,
   RTT_TICK_MS,
   RTT_WINDOW_MS,
   recordRtt,
@@ -49,6 +50,19 @@ describe("relay RTT 分钟桶", () => {
     recordRtt("plan", 10, T0);
     const snap = rttSnapshot(T0 + 3 * RTT_TICK_MS);
     expect(snap).toEqual([]);
+  });
+
+  it("默认快照只含上报子集（plan/report），首字节类留在本地", () => {
+    recordRtt("plan", 10, T0);
+    recordRtt("upstream", 400, T0);
+    recordRtt("e2e", 500, T0);
+    expect(rttSnapshot(T0 + 1_000).map((b) => b.kind)).toEqual(["plan"]);
+    // 传全量 kinds 才看得到首字节类（/pair 页走 latestRtt，不走快照）
+    expect(rttSnapshot(T0 + 1_000, RTT_KINDS).map((b) => b.kind).sort()).toEqual([
+      "e2e",
+      "plan",
+      "upstream",
+    ]);
   });
 
   it("无样本 → 空数组", () => {

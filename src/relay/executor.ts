@@ -22,6 +22,7 @@ import {
 import type { ParsedUsage } from "@/lib/gateway/parsers/types";
 import { scanTopLevelObject } from "@/lib/gateway/json-scan";
 import { ensureIncludeUsage, rewriteBodyModel, type PreparedRequest } from "./prepare";
+import { recordRtt } from "./latency";
 import { sendReport, type PlanHopWire, type PlanWire, type ReportPayload } from "./plan-client";
 
 const MAX_NON_STREAMING_RESPONSE_BYTES = 50 * 1024 * 1024;
@@ -38,6 +39,8 @@ export interface ExecuteOptions {
   streamIdleTimeoutMs?: number;
   /** 请求级关联 id（日志用；缺省 "local"） */
   requestId?: string;
+  /** 客户端请求到达 relay 的时刻（e2e 样本起点；缺省则不计 e2e） */
+  receivedAt?: number;
   /** /pair 页展示「最近一次 plan 结果」用 */
   onOutcome?: (label: string) => void;
 }
@@ -300,6 +303,15 @@ async function runPlan(opts: ExecuteOptions, rid: string): Promise<Response> {
   const prepared = injectIncludeUsage ? ensureIncludeUsage(rawPrepared) : rawPrepared;
   const hops = plan.hops.map(normalizeHop);
   const startTime = Date.now();
+  // 首字节样本（分钟桶，与 /pair 页、中心 RTT 列同一份内存采样）：
+  // 只统计「最终交给客户端的那个响应」的头到手时刻 —— 换 hop 的失败尝试只进 failures。
+  // upstream = 开始发送 → 响应头；e2e = 客户端请求到达 relay → 响应头（含客户端上传与 plan 往返）。
+  // retained 兜底透传不采样：那份 headers 在若干跳之前就到了，算进来会得到一个无意义的数。
+  const sampleFirstReply = (attemptStartedAt: number): void => {
+    const now = Date.now();
+    recordRtt("upstream", now - attemptStartedAt);
+    if (opts.receivedAt !== undefined) recordRtt("e2e", now - opts.receivedAt);
+  };
   // 探针：stage 表示当前卡在哪一步；watchdog 每分钟把它打出来（finish 里清掉）
   const trace = { stage: "dispatch", chunks: 0, contentTokens: 0 };
   let watchdogLines = 0;
@@ -430,6 +442,7 @@ async function runPlan(opts: ExecuteOptions, rid: string): Promise<Response> {
       }
 
       if (is2xx(resp.status)) {
+        sampleFirstReply(attemptStartedAt);
         return await passThroughSuccess(resp, hop, { ...opts, prepared }, finish, startTime, trace);
       }
 
@@ -464,6 +477,8 @@ async function runPlan(opts: ExecuteOptions, rid: string): Promise<Response> {
       // 客户端参数错误放大成“多跳重试 + 最终 502”）。
       // 直连在这个 4xx 透传路径上会写一条零 token 的 no_usage 记录，relay 用同样形状的
       // report 复现（usage 全零 + hasUsage:false + winner = 该 hop）。
+      // 采样在 bufferRetained 之前：要的是响应头到手时刻，不含读错误体
+      sampleFirstReply(attemptStartedAt);
       const passthrough = await bufferRetained(resp);
       trace.stage = `passthrough hop ${hop.hopIndex} up${hop.upstreamId}`;
       finish(

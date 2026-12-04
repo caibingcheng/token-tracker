@@ -222,16 +222,19 @@ export interface PairView {
   fingerprint: string;
   center: string;
   lastPlanOutcome: string | null;
-  /** 最近一次 relay ⇄ 中心 RTT（与上报给中心的是同一份采样，无样本为 null） */
-  latency: { plan: number | null; report: number | null };
+  /** 最近一次延迟样本（与上报给中心的是同一份采样，无样本为 null）：
+   *  e2e / upstream = 首字节；plan / report = relay ⇄ 中心 一次往返 */
+  latency: { plan: number | null; report: number | null; upstream: number | null; e2e: number | null };
   errorDetail: string | null;
   /** 构建版本（esbuild define 注入的发布 tag，dev 环境为 "dev"） */
   build: string;
 }
 
-/** 页面上的 RTT 文案：plan / report 各自有样本才列，全无样本用 “—”（不是 0ms） */
+/** 页面上的延迟文案：各自有样本才列（按客户感知优先排序），全无样本用 “—”（不是 0ms） */
 function formatRtt(latency: PairView["latency"]): string {
   const parts: string[] = [];
+  if (typeof latency.e2e === "number") parts.push(`e2e ${latency.e2e}ms`);
+  if (typeof latency.upstream === "number") parts.push(`up ${latency.upstream}ms`);
   if (typeof latency.plan === "number") parts.push(`plan ${latency.plan}ms`);
   if (typeof latency.report === "number") parts.push(`report ${latency.report}ms`);
   return parts.length > 0 ? parts.join(" · ") : "—";
@@ -260,7 +263,12 @@ export function pairView(): PairView {
     fingerprint: runtime.state.fingerprint.slice(0, 8),
     center: centerDisplay(),
     lastPlanOutcome: runtime.lastPlanOutcome,
-    latency: { plan: latestRtt("plan"), report: latestRtt("report") },
+    latency: {
+      plan: latestRtt("plan"),
+      report: latestRtt("report"),
+      upstream: latestRtt("upstream"),
+      e2e: latestRtt("e2e"),
+    },
     errorDetail: runtime.errorDetail,
     build: RELAY_BUILD,
   };
@@ -280,6 +288,8 @@ const AUTO_REFRESH_SCRIPT = (intervalMs: number): string => `<script>
   };
   const rttText = (latency) => {
     const parts = [];
+    if (latency && typeof latency.e2e === "number") parts.push("e2e " + latency.e2e + "ms");
+    if (latency && typeof latency.upstream === "number") parts.push("up " + latency.upstream + "ms");
     if (latency && typeof latency.plan === "number") parts.push("plan " + latency.plan + "ms");
     if (latency && typeof latency.report === "number") parts.push("report " + latency.report + "ms");
     return parts.length > 0 ? parts.join(" · ") : "—";

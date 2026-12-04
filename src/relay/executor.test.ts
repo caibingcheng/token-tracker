@@ -8,6 +8,7 @@ vi.mock("./plan-client", async (importOriginal) => {
 });
 
 import { executePlan, resetInFlightForTest } from "./executor";
+import { resetRttForTest, RTT_KINDS, rttSnapshot } from "./latency";
 import { sendReport } from "./plan-client";
 import type { PlanWire } from "./plan-client";
 import { generateDeviceKeypair, sealLease } from "@/lib/gateway/lease";
@@ -102,7 +103,7 @@ function jsonResponse(status: number, body: unknown): Response {
 
 const request = () => new Request("http://relay.local/v1/chat/completions", { method: "POST" });
 
-function call(plan: PlanWire, prepared = preparedOf(), req = request(), requestId?: string) {
+function call(plan: PlanWire, prepared = preparedOf(), req = request(), requestId?: string, receivedAt?: number) {
   return executePlan({
     plan,
     deviceToken: "dt-test",
@@ -110,12 +111,14 @@ function call(plan: PlanWire, prepared = preparedOf(), req = request(), requestI
     prepared,
     request: req,
     requestId,
+    receivedAt,
   });
 }
 
 beforeEach(() => {
   sendReportMock.mockClear();
   resetInFlightForTest();
+  resetRttForTest();
 });
 
 afterEach(() => {
@@ -167,6 +170,46 @@ describe("executePlan", () => {
     expect(urls.filter((u) => u.includes("u1."))).toHaveLength(2);
     const report = sendReportMock.mock.calls[0]![1] as any;
     expect(report.failures.filter((f: any) => f.upstreamId === 1)).toHaveLength(2);
+  });
+
+  it("首字节样本：upstream 只记最终返回的那次尝试，e2e 从收到客户端请求算起", async () => {
+    setOutboundFetchImpl(async (input: unknown) => {
+      const url = String(input);
+      // 第一个 hop 的 key 全部 429（失败尝试），第二个 hop 才成功
+      if (url.includes("u1.")) return jsonResponse(429, { error: "rate limited" });
+      return jsonResponse(200, { choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+    });
+    const receivedAt = Date.now() - 5_000; // 客户端 5s 前就把请求发出去了（含 plan 往返 + 上传）
+    const res = await call(
+      planOf([hopOf(), hopOf({ hopIndex: 1, upstreamId: 2, keyId: 21 })]),
+      preparedOf(),
+      request(),
+      "r1",
+      receivedAt
+    );
+    expect(res.status).toBe(200);
+
+    const snap = rttSnapshot(Date.now(), RTT_KINDS);
+    const upstream = snap.filter((b) => b.kind === "upstream");
+    const e2e = snap.filter((b) => b.kind === "e2e");
+    // 失败的两个 429 尝试不采样：每个 kind 只有一条样本
+    expect(upstream).toHaveLength(1);
+    expect(upstream[0]!.count).toBe(1);
+    expect(e2e).toHaveLength(1);
+    expect(e2e[0]!.count).toBe(1);
+    // e2e 含那次 plan 往返（本用例里就是 5s 的差值），所以必定远大于 upstream
+    expect(e2e[0]!.lastMs).toBeGreaterThanOrEqual(5_000);
+    expect(upstream[0]!.lastMs).toBeLessThan(5_000);
+  });
+
+  it("首字节样本：未传 receivedAt（旧调用方）时不记 e2e，upstream 照记", async () => {
+    setOutboundFetchImpl(async () =>
+      jsonResponse(200, { choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } })
+    );
+    await call(planOf([hopOf()]));
+    const kinds = rttSnapshot(Date.now(), RTT_KINDS).map((b) => b.kind);
+    expect(kinds).toContain("upstream");
+    expect(kinds).not.toContain("e2e");
   });
 
   it("首字节超时（HeadersTimeoutError）记 cause=timeout，不再重试同一 key", async () => {

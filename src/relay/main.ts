@@ -207,6 +207,8 @@ function nextRequestId(): string {
 const SLOW_PLAN_WARN_MS = 2_000;
 
 async function handleProxy(c: Context): Promise<Response> {
+  // 客户端请求到达时刻：e2e 延迟样本的起点（含客户端上传 body 与 plan 往返）
+  const receivedAt = Date.now();
   const rid = nextRequestId();
   const deviceToken = currentDeviceToken();
   if (!deviceToken) {
@@ -358,6 +360,7 @@ async function handleProxy(c: Context): Promise<Response> {
     prepared,
     request: c.req.raw,
     requestId: rid,
+    receivedAt,
     streamIdleTimeoutMs: (plan.policy?.streamIdleTimeoutMinutes ?? 30) * 60_000,
     onOutcome: recordPlanOutcome,
   });

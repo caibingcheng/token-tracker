@@ -95,7 +95,7 @@ describe("relay /pair 页状态", () => {
       fingerprint: "u-012345",
       center: "http://127.0.0.1:3001",
       lastPlanOutcome: null,
-      latency: { plan: null, report: null },
+      latency: { plan: null, report: null, upstream: null, e2e: null },
       errorDetail: null,
       build: RELAY_BUILD,
     });
@@ -109,8 +109,11 @@ describe("relay /pair 页状态", () => {
 
     recordRtt("plan", 12);
     recordRtt("report", 7);
+    recordRtt("upstream", 480);
+    recordRtt("e2e", 510);
     const html = renderPairPage();
-    expect(html).toContain('<dd id="rtt">plan 12ms · report 7ms</dd>');
+    // 按客户感知优先排序：e2e → upstream → plan → report
+    expect(html).toContain('<dd id="rtt">e2e 510ms · up 480ms · plan 12ms · report 7ms</dd>');
     expect(html).toContain('<dd id="last-plan">');
   });
 
