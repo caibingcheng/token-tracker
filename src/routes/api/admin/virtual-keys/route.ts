@@ -13,6 +13,7 @@ import { recordAuditLog, extractClientInfo } from "@/lib/admin/audit";
 import { hasQuotaLimits } from "@/lib/gateway/quota";
 import { loadQuotaUsageBatch } from "@/lib/gateway/quota-db";
 import { isReservedRemoteName, REMOTE_NAME_PREFIX } from "@/lib/ingest/validate";
+import { virtualKeyFingerprint } from "@/lib/gateway/vk-fingerprint";
 
 function gatewaySecretError() {
   return NextResponse.json(
@@ -48,7 +49,11 @@ function parseQuotaField(
 export const GET = withAuth(async (_request: NextRequest) => {
   return withSkipCache(async () => {
     await initDatabase();
-    const rows = await db.select().from(virtualKeysTable).orderBy(desc(virtualKeysTable.id));
+    // enabled 的排前面，组内按 name A→Z；disabled 沉到列表末尾（与 upstreams 同口径）
+    const rows = await db
+      .select()
+      .from(virtualKeysTable)
+      .orderBy(desc(virtualKeysTable.enabled), virtualKeysTable.name);
 
     const usageRows = await db
       .select({
@@ -180,6 +185,7 @@ export const POST = withAuth(async (request: NextRequest) => {
         .values({
           name,
           apiKeyEncrypted: encrypted,
+          keyFingerprint: virtualKeyFingerprint(plainKey),
           enabled: 1,
           comment: comment || null,
           enabledModels: enabledModels ?? '["*"]',

@@ -1,0 +1,44 @@
+# gitleaks 配置：保留官方默认规则，只放行「形似凭据但确定不是凭据」的已知噪音。
+#
+# 背景：不加这份配置时全历史扫描出 70 条命中，全部落在下面三类里（逐条人工核对过）：
+# - `*.test.ts` 的测试夹具（`process.env.GATEWAY_SECRET = "..."`、`apiKey: "test-key"`）
+# - `src/dev/fake-upstream/` 的假上游常量（`sk-fake-openai` 等，它自己校验的固定值）
+# - 文档里的 shell 占位（`-H "X-API-Key: $TOKEN"`、`API_KEYS="your-api-key-here"`）
+#
+# 判定「不是凭据」的硬证据不是这份 allowlist，而是全历史新增文件清单里从来没有出现过
+# `.env` / `*.pem` / `*.key` / `.gateway-secret` / `*.db` / `relay.state.json` / `credentials*`。
+# 仓库是 public，新增任何 allowlist 条目都要先确认它是测试数据或占位符。
+#
+# 用法：gitleaks detect --config .gitleaks.toml --redact（CI 见 .github/workflows/ci.yml）
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "测试夹具：固定假密钥，不存在于任何部署环境"
+paths = [
+  '''^src/.*\.test\.ts$''',
+  '''^src/test/.*''',
+]
+
+[[allowlists]]
+description = "假上游（本地 :4010 模拟器）的固定 key 与它打印的示例 curl"
+paths = [
+  '''^src/dev/fake-upstream/''',
+  '''^scripts/seed-fake-upstreams\.ts$''',
+]
+
+[[allowlists]]
+description = "文档里的占位符与 shell 变量"
+paths = [
+  '''^docs/''',
+  '''^README.*\.md$''',
+  '''\.env\.example$''',
+  '''^docker-compose.*\.yml$''',
+]
+regexes = [
+  '''\$TOKEN''',
+  '''your-api-key-here''',
+  '''your_key_here''',
+  '''sk-fake-[a-z]+''',
+  '''test-key''',
+]

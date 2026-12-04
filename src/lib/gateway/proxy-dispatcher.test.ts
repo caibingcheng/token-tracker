@@ -6,6 +6,7 @@ import {
   getDirectDispatcher,
   getSyncDispatcher,
   getOutboundDispatcher,
+  OUTBOUND_HEADERS_TIMEOUT_MS,
 } from "@/lib/gateway/proxy-dispatcher";
 import { createGuardedLookup } from "@/lib/gateway/outbound-guard";
 import { outboundFetch } from "@/lib/gateway/outbound-fetch";
@@ -71,6 +72,9 @@ describe("ProxyAgent 主机的连接时地址校验（DNS rebinding）", () => {
     const options = buildProxyAgentOptions("https://user:pass@proxy.example.com:3128");
     expect(options.uri).toBe("https://user:pass@proxy.example.com:3128");
     expect(typeof options.proxyTls.lookup).toBe("function");
+    // 首字节（响应头）超时不能落回 undici 默认的 300s
+    expect(options.headersTimeout).toBe(OUTBOUND_HEADERS_TIMEOUT_MS);
+    expect(OUTBOUND_HEADERS_TIMEOUT_MS).toBeLessThan(300_000);
   });
 
   it("挂在 ProxyAgent 上的 lookup 真的按地址分类（真实 DNS：localhost → loopback 被拦）", async () => {
