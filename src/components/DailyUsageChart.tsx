@@ -1791,14 +1791,14 @@ export default function DailyUsageChart({
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-1 gap-2">
                     <h4 className="text-lg font-semibold">
                       {selectedDate
-                        ? `Top 5 Upstreams - ${formatSelectedDateLabel(selectedDate, timezoneOffsetMinutes)}`
-                        : "Top 5 Upstreams"}
+                        ? `Top 5 Providers - ${formatSelectedDateLabel(selectedDate, timezoneOffsetMinutes)}`
+                        : "Top 5 Providers"}
                     </h4>
                   </div>
                   <p className="text-xs text-gray-500 mb-3">
                     {selectedDate
-                      ? `Showing top upstreams for ${selectedDate}`
-                      : "Daily usage stacked by upstream provider; providers outside Top 5 merged into Others"}
+                      ? `Showing top providers for ${selectedDate}`
+                      : "Daily usage stacked by provider; providers outside Top 5 merged into Others"}
                   </p>
                   <div className="hidden md:block mb-4">
                     <ChartLegend

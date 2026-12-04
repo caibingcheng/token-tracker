@@ -91,7 +91,7 @@ export const GET = withAuth(async (request: NextRequest, ctx: any) => {
     const id = Number(paramsResolved.id);
     const upstream = await findUpstream(id);
     if (!upstream) {
-      return NextResponse.json({ success: false, error: "Upstream not found" }, { status: 404 });
+      return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
     }
     return NextResponse.json({ success: true, data: await withKeys(upstream) });
   });
@@ -105,7 +105,7 @@ export const PATCH = withAuth(async (request: NextRequest, ctx: any) => {
     const id = Number(paramsResolved.id);
     const upstream = await findUpstream(id);
     if (!upstream) {
-      return NextResponse.json({ success: false, error: "Upstream not found" }, { status: 404 });
+      return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
     }
 
     let body: Record<string, unknown>;
@@ -312,7 +312,7 @@ export const PATCH = withAuth(async (request: NextRequest, ctx: any) => {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes("UNIQUE")) {
-        return NextResponse.json({ success: false, error: "Upstream name already exists" }, { status: 409 });
+        return NextResponse.json({ success: false, error: "Provider name already exists" }, { status: 409 });
       }
       console.error("Update upstream error:", err);
       return NextResponse.json({ success: false, error: "Internal server error" }, { status: 500 });
@@ -328,7 +328,7 @@ export const DELETE = withAuth(async (request: NextRequest, ctx: any) => {
     const id = Number(paramsResolved.id);
     const upstream = await findUpstream(id);
     if (!upstream) {
-      return NextResponse.json({ success: false, error: "Upstream not found" }, { status: 404 });
+      return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
     }
     await db.delete(upstreamsTable).where(eq(upstreamsTable.id, id));
     // 探活清理：停 timer + 清内存态（含 model 标记），并清除 upstream_model_health 残留行

@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { NextRequest } from "next/server";
 import { GET } from "./route";
-import { closeDb, db, initDatabase, tokenRecords } from "@/lib/db";
+import { closeDb, db, initDatabase, tokenRecords, devicesTable } from "@/lib/db";
 import {
   setAdminApiKey,
   getTokenEpoch,
@@ -79,9 +79,26 @@ async function insertRecord(overrides: Partial<typeof tokenRecords.$inferInsert>
       status: overrides.status ?? null,
       requestModel: overrides.requestModel ?? null,
       userAgent: overrides.userAgent ?? null,
+      deviceId: overrides.deviceId ?? null,
       createdAt: overrides.createdAt ?? new Date().toISOString(),
     });
   });
+}
+
+async function insertDevice(name: string | null): Promise<number> {
+  let id = 0;
+  await withSkipCache(async () => {
+    const row = await db
+      .insert(devicesTable)
+      .values({
+        fingerprint: `u-${String(name ?? "noid").padEnd(32, "0").slice(0, 32)}`,
+        name,
+        publicKey: "pk",
+      })
+      .returning({ id: devicesTable.id });
+    id = Number(row[0].id);
+  });
+  return id;
 }
 
 describe("records route", () => {
@@ -199,6 +216,46 @@ describe("records route", () => {
     );
     expect(res.success).toBe(true);
     expect(res.data.map((r: any) => r.keyName).sort()).toEqual(["vk-b", "vk-c"]);
+  });
+
+  it("device / vk 维度筛选：并集 + 未命中 400", async () => {
+    const edgeA = await insertDevice("edge-a");
+    const edgeB = await insertDevice("edge-b");
+    await insertRecord({ agent: "vk-a", deviceId: edgeA, model: "m-a" });
+    await insertRecord({ agent: "vk-b", deviceId: edgeB, model: "m-b" });
+    await insertRecord({ agent: "vk-a", deviceId: null, model: "m-c" });
+
+    const token = await makeToken();
+    const devices = await json(
+      await GET(req("/api/records?device=edge-a", "GET", undefined, token))
+    );
+    expect(devices.success).toBe(true);
+    expect(devices.data.map((r: any) => r.model)).toEqual(["m-a"]);
+
+    // 多选 device 取并集
+    const bothDevices = await json(
+      await GET(req("/api/records?device=edge-a&device=edge-b", "GET", undefined, token))
+    );
+    expect(bothDevices.data.map((r: any) => r.model).sort()).toEqual(["m-a", "m-b"]);
+
+    // vk 名精确匹配 token_records.agent（与 Key 列同源）
+    const vk = await json(await GET(req("/api/records?vk=vk-a", "GET", undefined, token)));
+    expect(vk.data.map((r: any) => r.model).sort()).toEqual(["m-a", "m-c"]);
+    expect(vk.data.every((r: any) => r.keyName === "vk-a")).toBe(true);
+
+    // device + vk 同时生效（AND）
+    const combined = await json(
+      await GET(req("/api/records?device=edge-a&vk=vk-b", "GET", undefined, token))
+    );
+    expect(combined.data).toHaveLength(0);
+
+    const badDevice = await GET(req("/api/records?device=nope", "GET", undefined, token));
+    expect(badDevice.status).toBe(400);
+    expect((await badDevice.json()).error).toBe("Unknown device: nope");
+
+    const badVk = await GET(req("/api/records?vk=nope", "GET", undefined, token));
+    expect(badVk.status).toBe(400);
+    expect((await badVk.json()).error).toBe("Unknown key: nope");
   });
 
   it("多选 provider / model：并集 + 未命名单独 400", async () => {

@@ -268,7 +268,7 @@ export const POST = withAuth(async (request: NextRequest) => {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes("UNIQUE")) {
-        return NextResponse.json({ success: false, error: "Upstream name already exists" }, { status: 409 });
+        return NextResponse.json({ success: false, error: "Provider name already exists" }, { status: 409 });
       }
       console.error("Create upstream error:", err);
       return NextResponse.json({ success: false, error: "Internal server error" }, { status: 500 });

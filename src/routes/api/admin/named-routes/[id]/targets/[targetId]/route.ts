@@ -99,7 +99,7 @@ export const PATCH = withAuth(async (request: NextRequest, ctx: any) => {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes("UNIQUE")) {
         return NextResponse.json(
-          { success: false, error: "Target already exists for this upstream + model" },
+          { success: false, error: "Target already exists for this provider + model" },
           { status: 409 }
         );
       }

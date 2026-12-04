@@ -43,7 +43,7 @@ export async function validateClassifier(input: {
   const upstream = (
     await db.select().from(upstreamsTable).where(eq(upstreamsTable.id, upstreamId))
   )[0];
-  if (!upstream) return { ok: false, error: "Classifier upstream not found" };
+  if (!upstream) return { ok: false, error: "Classifier provider not found" };
   // 存量声明为 chat 的分类器：wire format 是 openai chat completions，upstream 协议必须匹配
   const entry = parseClassifierModels(upstream.classifierModels).find((e) => e.model === model);
   if (entry?.type === "chat" && upstream.protocol !== "openai") {

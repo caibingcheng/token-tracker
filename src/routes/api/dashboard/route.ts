@@ -25,6 +25,7 @@ import {
   type LatencyModelStat,
 } from "@/lib/latency-query";
 import { anonymizeProvider } from "@/lib/provider-utils";
+import type { DimensionFilter } from "@/lib/dimension-filter";
 import { aggregateProviders, type ProviderStat } from "@/lib/provider-stats";
 import { TOP_N_DISPLAY } from "@/lib/model-utils";
 import {
@@ -282,10 +283,20 @@ async function queryDashboard(
     model: string,
     modelFilter: string[] | null,
     agentUaFilter: AgentUaFilter,
+    dimensionFilter: DimensionFilter,
     timezoneOffsetMinutes?: number,
     groups: HiddenProviderGroup[] = [],
     aliases: ModelAliasRule[] = []
   ): Promise<DashboardData> {
+    // 维度筛选：所有子查询共享同一组条件（provider / model / agent / device / vk）
+    const filters = {
+      provider,
+      providerFilter,
+      model,
+      modelFilter,
+      agentUaFilter,
+      dimensionFilter,
+    };
     const [
       total,
       totalModels,
@@ -299,100 +310,49 @@ async function queryDashboard(
       latency,
       agentRange,
     ] = await Promise.all([
-      executeStatsQuery({
-        groupBy: "none",
-        range: "all",
-        provider,
-        providerFilter,
-        model,
-        modelFilter,
-        agentUaFilter,
-        timezoneOffsetMinutes,
-      }),
-      executeStatsQuery({
-        groupBy: "model",
-        range: "all",
-        provider,
-        providerFilter,
-        model,
-        modelFilter,
-        agentUaFilter,
-        limit: null,
-      }),
+      executeStatsQuery({ groupBy: "none", range: "all", ...filters, timezoneOffsetMinutes }),
+      executeStatsQuery({ groupBy: "model", range: "all", ...filters, limit: null }),
       executeStatsQuery({
         groupBy: "date-model",
         range: "2d",
-        provider,
         granularity: "day",
-        providerFilter,
-        model,
-        modelFilter,
-        agentUaFilter,
+        ...filters,
         timezoneOffsetMinutes,
       }),
       executeStatsQuery({
         groupBy: "date",
         range: "2d",
-        provider,
         granularity: "day",
-        providerFilter,
-        model,
-        modelFilter,
-        agentUaFilter,
+        ...filters,
         timezoneOffsetMinutes,
       }),
       executeStatsQuery({
         groupBy: "date",
         range,
-        provider,
         granularity: "day",
-        providerFilter,
-        model,
-        modelFilter,
-        agentUaFilter,
+        ...filters,
         timezoneOffsetMinutes,
       }),
       executeStatsQuery({
         groupBy: "date-model",
         range,
-        provider,
         granularity: "day",
-        providerFilter,
-        model,
-        modelFilter,
-        agentUaFilter,
+        ...filters,
         timezoneOffsetMinutes,
       }),
-      executeStatsQuery({
-        groupBy: "model",
-        range,
-        provider,
-        providerFilter,
-        model,
-        modelFilter,
-        agentUaFilter,
-        timezoneOffsetMinutes,
-      }),
+      executeStatsQuery({ groupBy: "model", range, ...filters, timezoneOffsetMinutes }),
       executeStatsQuery({
         groupBy: "date",
         range: "365d",
-        provider,
         granularity: "day",
-        providerFilter,
-        model,
-        modelFilter,
-        agentUaFilter,
+        ...filters,
         timezoneOffsetMinutes,
       }),
       executeStatsQuery({
         groupBy: "date",
         range,
-        provider,
         granularity: "hour",
-        providerFilter,
-        model,
-        modelFilter,
-        agentUaFilter,
+        ...filters,
         timezoneOffsetMinutes,
       }),
       queryLatencyStats({
@@ -400,6 +360,7 @@ async function queryDashboard(
         providerFilter,
         modelFilter,
         agentUaFilter,
+        dimensionFilter,
         timezoneOffsetMinutes: timezoneOffsetMinutes ?? 0,
         groups,
         aliases,
@@ -407,12 +368,8 @@ async function queryDashboard(
       executeStatsQuery({
         groupBy: "date-agent",
         range,
-        provider,
         granularity: "day",
-        providerFilter,
-        model,
-        modelFilter,
-        agentUaFilter,
+        ...filters,
         timezoneOffsetMinutes,
       }),
     ]);
@@ -677,6 +634,8 @@ export const GET = withAuth(async (request: NextRequest) => {
     const providers = parseFilterValues(searchParams, "provider");
     const models = parseFilterValues(searchParams, "model");
     const agents = parseFilterValues(searchParams, "agent");
+    const devices = parseFilterValues(searchParams, "device");
+    const vkNames = parseFilterValues(searchParams, "vk");
     const tzOffsetParam = searchParams.get("tzOffset");
 
     let timezoneOffsetMinutes: number | undefined;
@@ -707,11 +666,8 @@ export const GET = withAuth(async (request: NextRequest) => {
       );
     }
 
-    const { providerFilter, modelFilter, agentUaFilter } = await resolveDashboardFilters(
-      providers,
-      models,
-      agents
-    );
+    const { providerFilter, modelFilter, agentUaFilter, dimensionFilter } =
+      await resolveDashboardFilters(providers, models, agents, devices, vkNames);
 
     // provider / model 字符串入参已由上面的联合解析取代，保留 "all" 走预计算 filter 分支
     const data = await queryDashboard(
@@ -721,6 +677,7 @@ export const GET = withAuth(async (request: NextRequest) => {
       "all",
       modelFilter?.slice().sort() ?? null,
       agentUaFilter,
+      dimensionFilter,
       timezoneOffsetMinutes,
       groups,
       await loadModelAliases()

@@ -98,6 +98,15 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
   const selectedAgentsRef = useRef<string[]>([]);
 
+  const [devices, setDevices] = useState<Array<{ id: string; name: string }>>([]);
+  const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
+  const selectedDevicesRef = useRef<string[]>([]);
+
+  // Key 维度 = 记录里的 vk 名（token_records.agent）
+  const [keys, setKeys] = useState<Array<{ id: string; name: string }>>([]);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const selectedKeysRef = useRef<string[]>([]);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -176,6 +185,14 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
     selectedAgentsRef.current = selectedAgents;
   }, [selectedAgents]);
 
+  useEffect(() => {
+    selectedDevicesRef.current = selectedDevices;
+  }, [selectedDevices]);
+
+  useEffect(() => {
+    selectedKeysRef.current = selectedKeys;
+  }, [selectedKeys]);
+
   const fetchProviders = useCallback(async () => {
     try {
       const res = await apiFetch("/api/providers");
@@ -212,12 +229,38 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
     }
   }, []);
 
+  const fetchDevices = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/devices");
+      const json = await res.json();
+      if (json.success && Array.isArray(json.data)) {
+        setDevices(json.data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch devices:", err);
+    }
+  }, []);
+
+  const fetchKeys = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/keys");
+      const json = await res.json();
+      if (json.success && Array.isArray(json.data)) {
+        setKeys(json.data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch keys:", err);
+    }
+  }, []);
+
   useEffect(() => {
     if (isMobile) return;
     fetchProviders();
     fetchModels();
     fetchAgents();
-  }, [fetchProviders, fetchModels, fetchAgents, isMobile]);
+    fetchDevices();
+    fetchKeys();
+  }, [fetchProviders, fetchModels, fetchAgents, fetchDevices, fetchKeys, isMobile]);
 
   const buildDashboardUrl = useCallback(() => {
     const url = new URL("/api/dashboard", window.location.origin);
@@ -239,6 +282,16 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
     if (selectedAgentsRef.current.length > 0) {
       for (const value of selectedAgentsRef.current) {
         url.searchParams.append("agent", value);
+      }
+    }
+    if (selectedDevicesRef.current.length > 0) {
+      for (const value of selectedDevicesRef.current) {
+        url.searchParams.append("device", value);
+      }
+    }
+    if (selectedKeysRef.current.length > 0) {
+      for (const value of selectedKeysRef.current) {
+        url.searchParams.append("vk", value);
       }
     }
     return url.toString();
@@ -492,10 +545,16 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
         onReady?.(performance.now());
         return;
       }
-      await Promise.allSettled([fetchProviders(), fetchModels(), fetchAgents()]);
+      await Promise.allSettled([
+        fetchProviders(),
+        fetchModels(),
+        fetchAgents(),
+        fetchDevices(),
+        fetchKeys(),
+      ]);
       onReady?.(performance.now());
     },
-    [fetchProviders, fetchModels, fetchAgents, isMobile]
+    [fetchProviders, fetchModels, fetchAgents, fetchDevices, fetchKeys, isMobile]
   );
 
   const refreshAll = useCallback(
@@ -585,6 +644,24 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
     (next: string[]) => {
       setSelectedAgents(next);
       selectedAgentsRef.current = next;
+      scheduleRefresh({ skipLoading: true });
+    },
+    [scheduleRefresh]
+  );
+
+  const handleDevicesChange = useCallback(
+    (next: string[]) => {
+      setSelectedDevices(next);
+      selectedDevicesRef.current = next;
+      scheduleRefresh({ skipLoading: true });
+    },
+    [scheduleRefresh]
+  );
+
+  const handleKeysChange = useCallback(
+    (next: string[]) => {
+      setSelectedKeys(next);
+      selectedKeysRef.current = next;
       scheduleRefresh({ skipLoading: true });
     },
     [scheduleRefresh]
@@ -690,6 +767,20 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
                 options={models}
                 value={selectedModels}
                 onChange={handleModelsChange}
+              />
+              <MultiSelect
+                label="Devices"
+                allLabel="All Devices"
+                options={devices}
+                value={selectedDevices}
+                onChange={handleDevicesChange}
+              />
+              <MultiSelect
+                label="Keys"
+                allLabel="All Keys"
+                options={keys}
+                value={selectedKeys}
+                onChange={handleKeysChange}
               />
             </div>
             {lastActiveAt && (

@@ -33,6 +33,8 @@ interface RecordsTableProps {
   selectedProvider?: string[];
   selectedModel?: string[];
   selectedAgent?: string[];
+  selectedDevice?: string[];
+  selectedVk?: string[];
   pageSize?: number;
   autoRefresh?: boolean;
   refreshKey?: number;
@@ -153,6 +155,8 @@ export default function RecordsTable({
   selectedProvider = [],
   selectedModel = [],
   selectedAgent = [],
+  selectedDevice = [],
+  selectedVk = [],
   pageSize = DEFAULT_PAGE_SIZE,
   autoRefresh = false,
   refreshKey = 0,
@@ -189,6 +193,8 @@ export default function RecordsTable({
     selectedProvider,
     selectedModel,
     selectedAgent,
+    selectedDevice,
+    selectedVk,
     pageSize,
   ]);
   const [lastConditionKey, setLastConditionKey] = useState(conditionKey);
@@ -229,6 +235,12 @@ export default function RecordsTable({
     if (selectedAgent.length > 0) {
       for (const value of selectedAgent) url.searchParams.append("agent", value);
     }
+    if (selectedDevice.length > 0) {
+      for (const value of selectedDevice) url.searchParams.append("device", value);
+    }
+    if (selectedVk.length > 0) {
+      for (const value of selectedVk) url.searchParams.append("vk", value);
+    }
 
     apiFetch(url.toString())
       .then((res) => {
@@ -260,7 +272,7 @@ export default function RecordsTable({
         setLoading(false);
         setRefreshing(false);
       });
-  }, [page, queryKey, pageSize, refreshKey, selectedProvider, selectedModel, selectedAgent]);
+  }, [page, queryKey, pageSize, refreshKey, selectedProvider, selectedModel, selectedAgent, selectedDevice, selectedVk]);
 
   useEffect(() => {
     setPageInput(String(page));

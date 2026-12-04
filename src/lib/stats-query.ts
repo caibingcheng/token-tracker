@@ -14,6 +14,7 @@ import {
 import { resolveProviderFilter, loadHiddenProviderGroups } from "@/lib/provider-utils";
 import { loadModelAliases } from "@/lib/auth/settings";
 import type { AgentUaFilter } from "@/lib/agent-utils";
+import type { DimensionFilter } from "@/lib/dimension-filter";
 import { toNum } from "@/lib/number-utils";
 import { loadPriceMap, computeModelCost } from "@/lib/pricing";
 
@@ -66,7 +67,8 @@ export function buildWhereClause(
   providerFilter: string[] | null,
   modelFilter: string[] | null,
   agentUaFilter: AgentUaFilter,
-  timezoneOffsetMinutes?: number
+  timezoneOffsetMinutes?: number,
+  dimensionFilter?: DimensionFilter | null
 ) {
   const conditions = [];
 
@@ -101,6 +103,24 @@ export function buildWhereClause(
   const agentCondition = buildAgentUaWhereClause(agentUaFilter);
   if (agentCondition) conditions.push(agentCondition);
 
+  // device / vk（vk 名即 token_records.agent 列）
+  const deviceIds = dimensionFilter?.deviceIds;
+  if (deviceIds && deviceIds.length > 0) {
+    if (deviceIds.length === 1) {
+      conditions.push(eq(tokenRecords.deviceId, deviceIds[0]));
+    } else {
+      conditions.push(inArray(tokenRecords.deviceId, deviceIds));
+    }
+  }
+  const vkNames = dimensionFilter?.vkNames;
+  if (vkNames && vkNames.length > 0) {
+    if (vkNames.length === 1) {
+      conditions.push(eq(tokenRecords.agent, vkNames[0]));
+    } else {
+      conditions.push(inArray(tokenRecords.agent, vkNames));
+    }
+  }
+
   return conditions.length > 0 ? and(...conditions) : null;
 }
 
@@ -113,6 +133,7 @@ export async function executeStatsQuery(params: {
   model?: string;
   modelFilter?: string[] | null;
   agentUaFilter: AgentUaFilter;
+  dimensionFilter?: DimensionFilter | null;
   limit?: number | null;
   timezoneOffsetMinutes?: number;
 }): Promise<StatsQueryResult> {
@@ -127,6 +148,7 @@ export async function executeStatsQuery(params: {
     model,
     modelFilter: precomputedModelFilter,
     agentUaFilter,
+    dimensionFilter,
     limit,
     timezoneOffsetMinutes,
   } = params;
@@ -220,7 +242,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
     if (whereClause) {
       query = query.where(whereClause);
@@ -252,7 +275,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
     if (whereClause) {
       query = query.where(whereClause);
@@ -288,7 +312,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
     if (whereClause) {
       query = query.where(whereClause);
@@ -329,7 +354,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
     if (whereClause) {
       query = query.where(whereClause);
@@ -342,7 +368,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
 
     const effectiveLimit = limit === null ? null : TOP_N_RAW_MODELS;
@@ -428,7 +455,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
     if (whereClause) {
       query = query.where(whereClause);

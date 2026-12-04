@@ -79,11 +79,11 @@ export interface AdminSection {
 }
 
 export const ADMIN_SECTIONS: AdminSection[] = [
-  { id: "upstreams", label: "Upstreams", description: "Channels, keys, probes, balance", Icon: IconUpstreams },
+  { id: "upstreams", label: "Providers", description: "Channels, keys, probes, balance", Icon: IconUpstreams },
   { id: "models", label: "Models", description: "Prices, models.dev, named routes", Icon: IconModels },
   { id: "virtual-keys", label: "Virtual Keys", description: "Client keys, quotas, rate limits", Icon: IconVirtualKeys },
   { id: "security", label: "Security", description: "Admin key, TOTP, session policy", Icon: IconSecurity },
-  { id: "display", label: "Display", description: "Aliases, provider anonymization", Icon: IconDisplay },
+  { id: "display", label: "Display", description: "Display names, provider anonymization", Icon: IconDisplay },
   { id: "sync", label: "Sync", description: "Multi-instance push and ingest", Icon: IconSync },
   { id: "devices", label: "Devices", description: "Relay sub nodes, pairing, tokens", Icon: IconDevices },
   { id: "audit", label: "Audit", description: "Admin operation log", Icon: IconAudit },

@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { NextRequest } from "next/server";
 import { GET as dashboardGET } from "./route";
-import { closeDb, db, initDatabase, tokenRecords } from "@/lib/db";
+import { closeDb, db, initDatabase, tokenRecords, devicesTable } from "@/lib/db";
 import {
   setAdminApiKey,
   getTokenEpoch,
@@ -211,9 +211,26 @@ async function insertRecord(overrides: Partial<typeof tokenRecords.$inferInsert>
       cacheRead: overrides.cacheRead ?? 0,
       cacheWrite: overrides.cacheWrite ?? 0,
       userAgent: overrides.userAgent ?? null,
+      deviceId: overrides.deviceId ?? null,
       createdAt: overrides.createdAt ?? new Date().toISOString(),
     });
   });
+}
+
+async function insertDevice(name: string | null): Promise<number> {
+  let id = 0;
+  await withSkipCache(async () => {
+    const row = await db
+      .insert(devicesTable)
+      .values({
+        fingerprint: `u-${String(name ?? "noid").padEnd(32, "0").slice(0, 32)}`,
+        name,
+        publicKey: "pk",
+      })
+      .returning({ id: devicesTable.id });
+    id = Number(row[0].id);
+  });
+  return id;
 }
 
 describe("dashboard route agent filter（UA 反找）", () => {
@@ -271,6 +288,37 @@ describe("dashboard route agent filter（UA 反找）", () => {
     );
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe("Unknown agent: nonexistent");
+  });
+
+  it("device / vk 维度筛选：只统计选中设备 / vk 名", async () => {
+    const edgeA = await insertDevice("edge-a");
+    const edgeB = await insertDevice("edge-b");
+    await insertRecord({ deviceId: edgeA, agent: "vk-a", inputTokens: 100 });
+    await insertRecord({ deviceId: edgeB, agent: "vk-b", inputTokens: 300 });
+    await insertRecord({ deviceId: null, agent: "vk-a", inputTokens: 500 });
+
+    const token = await makeToken();
+    const byDevice = await dashboardGET(req("/api/dashboard?range=30d&device=edge-a", token));
+    expect(byDevice.status).toBe(200);
+    const deviceJson = await byDevice.json();
+    expect(deviceJson.data.total[0].totalInput).toBe(100);
+    expect(deviceJson.data.total[0].count).toBe(1);
+    // device 维度同样作用于 provider / model / agent 维度统计
+    expect(deviceJson.data.topProviders[0].count).toBe(1);
+
+    const byVk = await dashboardGET(req("/api/dashboard?range=30d&vk=vk-a", token));
+    expect(byVk.status).toBe(200);
+    const vkJson = await byVk.json();
+    expect(vkJson.data.total[0].totalInput).toBe(600);
+    expect(vkJson.data.total[0].count).toBe(2);
+
+    const bad = await dashboardGET(req("/api/dashboard?range=30d&device=nope", token));
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error).toBe("Unknown device: nope");
+
+    const badVk = await dashboardGET(req("/api/dashboard?range=30d&vk=nope", token));
+    expect(badVk.status).toBe(400);
+    expect((await badVk.json()).error).toBe("Unknown key: nope");
   });
 
   it("多选 provider：并集", async () => {

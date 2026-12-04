@@ -9,6 +9,10 @@ import { loadModelAliases, loadAgentAliases } from "@/lib/auth/settings";
 import { resolveAgentName, resolveAgentUserAgentsMulti } from "@/lib/agent-utils";
 import { buildAgentUaWhereClause } from "@/lib/stats-query";
 import { parseFilterValues, FilterParamError } from "@/lib/filter-params";
+import {
+  resolveDimensionFilter,
+  DimensionFilterError,
+} from "@/lib/dimension-filter";
 import { withSkipCache } from "@/lib/db/cache";
 import { withAuth } from "@/lib/auth/guard";
 
@@ -32,6 +36,8 @@ export const GET = withAuth(async (request: NextRequest) => {
       const modelParams = parseFilterValues(searchParams, "model");
       const providerParams = parseFilterValues(searchParams, "provider");
       const agentParams = parseFilterValues(searchParams, "agent");
+      const deviceParams = parseFilterValues(searchParams, "device");
+      const vkParams = parseFilterValues(searchParams, "vk");
 
       let providerFilter: string[] | null = null;
       if (providerParams.length > 0) {
@@ -133,6 +139,23 @@ export const GET = withAuth(async (request: NextRequest) => {
         }
       }
 
+      // device / vk（vk 名 = token_records.agent 列，与 Key 列同源）
+      const dimension = await resolveDimensionFilter(deviceParams, vkParams);
+      if (dimension.deviceIds && dimension.deviceIds.length > 0) {
+        if (dimension.deviceIds.length === 1) {
+          conditions.push(eq(tokenRecords.deviceId, dimension.deviceIds[0]));
+        } else {
+          conditions.push(inArray(tokenRecords.deviceId, dimension.deviceIds));
+        }
+      }
+      if (dimension.vkNames && dimension.vkNames.length > 0) {
+        if (dimension.vkNames.length === 1) {
+          conditions.push(eq(tokenRecords.agent, dimension.vkNames[0]));
+        } else {
+          conditions.push(inArray(tokenRecords.agent, dimension.vkNames));
+        }
+      }
+
       const startDate = searchParams.get("startDate");
       if (startDate) conditions.push(gte(tokenRecords.createdAt, new Date(startDate)));
 
@@ -228,7 +251,7 @@ export const GET = withAuth(async (request: NextRequest) => {
         },
       });
     } catch (error) {
-      if (error instanceof FilterParamError) {
+      if (error instanceof FilterParamError || error instanceof DimensionFilterError) {
         return NextResponse.json(
           { success: false, error: error.message },
           { status: 400 }

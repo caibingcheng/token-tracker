@@ -10,6 +10,7 @@ import { toNum } from "@/lib/number-utils";
 import { providerGroupKey, type HiddenProviderGroup } from "@/lib/provider-utils";
 import type { ModelAliasRule } from "@/lib/model-registry";
 import type { AgentUaFilter } from "@/lib/agent-utils";
+import type { DimensionFilter } from "@/lib/dimension-filter";
 import { gte, sql } from "drizzle-orm";
 import { withSkipCache } from "@/lib/db/cache";
 
@@ -294,6 +295,7 @@ export async function queryLatencyStats(params: {
   providerFilter?: string[] | null;
   modelFilter?: string[] | null;
   agentUaFilter?: AgentUaFilter;
+  dimensionFilter?: DimensionFilter | null;
   timezoneOffsetMinutes: number;
   groups: HiddenProviderGroup[];
   aliases: ModelAliasRule[];
@@ -307,6 +309,7 @@ export async function queryLatencyStats(params: {
     providerFilter,
     modelFilter,
     agentUaFilter,
+    dimensionFilter,
     timezoneOffsetMinutes,
     groups,
     aliases,
@@ -326,7 +329,8 @@ export async function queryLatencyStats(params: {
     providerFilter ?? null,
     modelFilter ?? null,
     agentUaFilter ?? null,
-    timezoneOffsetMinutes
+    timezoneOffsetMinutes,
+    dimensionFilter ?? null
   );
 
   const activeModels = await loadActiveModelSet();

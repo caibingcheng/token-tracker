@@ -248,7 +248,7 @@ export default function DisplaySettings() {
     }
   }, []);
 
-  // ---- Provider Aliases（行编辑）----
+  // ---- Provider Display Names（行编辑）----
   const toHiddenGroups = (rules: HiddenGroupRule[]) =>
     rules
       .filter((r) => !r.pending)
@@ -311,12 +311,12 @@ export default function DisplaySettings() {
     const rule = hiddenRules[idx];
     if (!rule) return;
     const ok = await confirm({
-      title: "Delete provider alias",
+      title: "Delete provider display name",
       tone: "danger",
       confirmLabel: "Delete",
       message: (
         <p>
-          Delete provider alias{" "}
+          Delete provider display name{" "}
           <code className="rounded bg-gray-100 px-1 py-0.5 text-xs">
             {rule.name.trim() || "(unnamed)"}
           </code>
@@ -340,7 +340,7 @@ export default function DisplaySettings() {
     setHiddenBusy(false);
   };
 
-  // ---- Model Aliases（行编辑）----
+  // ---- Model Display Names（行编辑）----
   const toAliasRules = (rules: AliasRule[]) =>
     rules
       .filter((r) => !r.pending)
@@ -403,12 +403,12 @@ export default function DisplaySettings() {
     const rule = aliasRules[idx];
     if (!rule) return;
     const ok = await confirm({
-      title: "Delete model alias",
+      title: "Delete model display name",
       tone: "danger",
       confirmLabel: "Delete",
       message: (
         <p>
-          Delete model alias{" "}
+          Delete model display name{" "}
           <code className="rounded bg-gray-100 px-1 py-0.5 text-xs">
             {rule.name.trim() || "(unnamed)"}
           </code>
@@ -432,7 +432,7 @@ export default function DisplaySettings() {
     setAliasesBusy(false);
   };
 
-  // ---- Agent Aliases（行编辑）----
+  // ---- Agent Display Names（行编辑）----
   const toAgentAliasRules = (rules: AgentAliasRule[]) =>
     rules
       .filter((r) => !r.pending)
@@ -495,12 +495,12 @@ export default function DisplaySettings() {
     const rule = agentRules[idx];
     if (!rule) return;
     const ok = await confirm({
-      title: "Delete agent alias",
+      title: "Delete agent display name",
       tone: "danger",
       confirmLabel: "Delete",
       message: (
         <p>
-          Delete agent alias{" "}
+          Delete agent display name{" "}
           <code className="rounded bg-gray-100 px-1 py-0.5 text-xs">
             {rule.name.trim() || "(unnamed)"}
           </code>
@@ -578,7 +578,7 @@ export default function DisplaySettings() {
     <div className="rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
       <h2 className="mb-1 text-lg font-semibold text-gray-900">Display</h2>
       <h3 className="mb-1 text-base font-semibold text-gray-900">
-        Provider Aliases
+        Provider Display Names
       </h3>
       <p className="mb-4 text-sm text-gray-500">
         Normalize provider names for display and anonymize them. Each row: a
@@ -642,7 +642,7 @@ export default function DisplaySettings() {
             );
           })}
           {hiddenRules.length === 0 && (
-            <AdminTableEmptyRow colSpan={3}>No provider aliases configured.</AdminTableEmptyRow>
+            <AdminTableEmptyRow colSpan={3}>No provider display names configured.</AdminTableEmptyRow>
           )}
         </AdminTableBody>
       </AdminTable>
@@ -697,7 +697,7 @@ export default function DisplaySettings() {
           );
         })}
         {hiddenRules.length === 0 && (
-          <AdminMobileEmpty>No provider aliases configured.</AdminMobileEmpty>
+          <AdminMobileEmpty>No provider display names configured.</AdminMobileEmpty>
         )}
       </AdminMobileCards>
       <button
@@ -721,7 +721,7 @@ export default function DisplaySettings() {
 
       <div className="mt-8 border-t border-gray-100 pt-6">
         <h3 className="mb-1 text-base font-semibold text-gray-900">
-          Model Aliases
+          Model Display Names
         </h3>
         <p className="mb-4 text-sm text-gray-500">
           Normalize model names across providers for display. Each row: a
@@ -783,7 +783,7 @@ export default function DisplaySettings() {
               );
             })}
             {aliasRules.length === 0 && (
-              <AdminTableEmptyRow colSpan={3}>No model aliases configured.</AdminTableEmptyRow>
+              <AdminTableEmptyRow colSpan={3}>No model display names configured.</AdminTableEmptyRow>
             )}
           </AdminTableBody>
         </AdminTable>
@@ -821,7 +821,7 @@ export default function DisplaySettings() {
                   </div>
                 </div>
                 <div>
-                  <p className="text-xs text-gray-500">Aliases</p>
+                  <p className="text-xs text-gray-500">Matches</p>
                   {editing ? (
                     <input
                       value={aliasesEditValues}
@@ -838,7 +838,7 @@ export default function DisplaySettings() {
             );
           })}
           {aliasRules.length === 0 && (
-            <AdminMobileEmpty>No model aliases configured.</AdminMobileEmpty>
+            <AdminMobileEmpty>No model display names configured.</AdminMobileEmpty>
           )}
         </AdminMobileCards>
         <button
@@ -859,7 +859,7 @@ export default function DisplaySettings() {
 
       <div className="mt-8 border-t border-gray-100 pt-6">
         <h3 className="mb-1 text-base font-semibold text-gray-900">
-          Agent Aliases
+          Agent Display Names
         </h3>
         <p className="mb-4 text-sm text-gray-500">
           Map client user-agents to a display name for the Agent dimension.
@@ -926,7 +926,7 @@ export default function DisplaySettings() {
               );
             })}
             {agentRules.length === 0 && (
-              <AdminTableEmptyRow colSpan={3}>No agent aliases configured.</AdminTableEmptyRow>
+              <AdminTableEmptyRow colSpan={3}>No agent display names configured.</AdminTableEmptyRow>
             )}
           </AdminTableBody>
         </AdminTable>
@@ -981,7 +981,7 @@ export default function DisplaySettings() {
             );
           })}
           {agentRules.length === 0 && (
-            <AdminMobileEmpty>No agent aliases configured.</AdminMobileEmpty>
+            <AdminMobileEmpty>No agent display names configured.</AdminMobileEmpty>
           )}
         </AdminMobileCards>
         <button

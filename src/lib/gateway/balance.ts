@@ -91,7 +91,7 @@ export async function fetchBalance(
 ): Promise<BalanceResult> {
   const provider = resolveBalanceMode(baseUrl, mode);
   if (!provider) {
-    throw new Error("Balance auto-fetch not supported for this upstream");
+    throw new Error("Balance auto-fetch not supported for this provider");
   }
   const dispatcher = getOutboundDispatcher(proxyUrl);
 

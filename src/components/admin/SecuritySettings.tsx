@@ -750,7 +750,7 @@ export default function SecuritySettings() {
         </h3>
         <p className="mb-3 text-xs text-gray-400">
           Streaming responses are aborted after receiving no data for this
-          duration (prevents stuck upstream connections from lingering). Applies
+          duration (prevents stuck provider connections from lingering). Applies
           to new streams; default 30 minutes.
         </p>
 
