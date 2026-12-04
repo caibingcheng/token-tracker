@@ -8,6 +8,26 @@ on:
   workflow_dispatch:
 
 jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # 全历史：即使凭据被后续提交删了也要能抓到（只扫工作树会漏）
+          fetch-depth: 0
+
+      # 凭据泄漏门禁。固定镜像版本而非 :latest —— 规则的增删会让同一份代码突然变红/变绿。
+      # --redact 保证命中值不进 CI 日志；.gitleaks.toml 的 allowlist 只放行「已人工核对过」
+      # 的测试夹具与文档占位符（新增条目前先确认不是真凭据，仓库是 public）。
+      - name: gitleaks
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/p" zricethezav/gitleaks:v8.30.1 \
+            detect -s /p --no-banner --redact --config /p/.gitleaks.toml
+
   lint-and-test:
     runs-on: ubuntu-latest
     permissions:

@@ -139,7 +139,7 @@ docker run -d \
 
 ### 发布流程
 
-`.github/workflows/ci.yml` 在 PR → main 时跑 `npm ci` / `npm run lint` / `npm test` / `npm run build`（job id：`lint-and-test`、`build`）。dev 的 push 由 `pr-dev-to-main.yml` 汇总成一个长期复用的 PR，因此不在 dev push 上重复跑 CI。
+`.github/workflows/ci.yml` 在 PR → main 时跑 `npm ci` / `npm run lint` / `npm test` / `npm run build`（job id：`lint-and-test`、`build`），外加凭据泄露扫描（job id：`secrets`，`gitleaks detect` 全历史扫描，配置在 `.gitleaks.toml`）。dev 的 push 由 `pr-dev-to-main.yml` 汇总成一个长期复用的 PR，因此不在 dev push 上重复跑 CI。
 
 1. dev 上开发并 push → 自动创建/复用 `dev → main` PR → CI 绿 → 人工 review 后 **Merge**。
 2. 在 main 上打 tag（约定 annotated，可追溯谁在何时打的；不改写已有的 lightweight tag）：
@@ -153,5 +153,9 @@ docker run -d \
 
 GitHub 侧一次性配置（无法进仓库，需在 Settings 里手工做）：
 
-- **main branch protection**：Require a pull request before merging；Require status checks 勾选 `lint-and-test` 与 `build`（等第一次 CI 成功、检查项出现后再勾；job id 之后不要改）。
+- **main branch protection**：Require a pull request before merging；Require status checks 勾选 `lint-and-test`、`build` 与 `secrets`（等第一次 CI 成功、检查项出现后再勾；job id 之后不要改）。
+- **凭据扫描的 allowlist 纪律**：`.gitleaks.toml` 只放过「已人工核对过」的测试夹具与文档占位符（仓库是 public，新增条目前先确认不是真实凭据）；镜像 tag 固定版本，不用 `:latest`。本地可复现：
+  ```bash
+  docker run --rm -v "$PWD:/p" zricethezav/gitleaks:v8.30.1 detect -s /p --no-banner --redact --config /p/.gitleaks.toml
+  ```
 - **tag ruleset**（`v*`）：限制创建/更新/删除权限给发布账号本身。ruleset 只控权限，不替代 workflow 里的 ancestry 校验。
