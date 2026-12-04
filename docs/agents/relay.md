@@ -105,7 +105,7 @@ RELAY_STATE_PATH / RELAY_DEVICE_NAME / RELAY_PAIR_PAGE / ALLOW_PRIVATE_UPSTREAMS
 5. `fingerprint` 命中已有 device 行 → **reauth**：复用同一 `device_id`（历史记录不断链），只换 token。
 6. **`/pair` 页自己会刷新**：页面查 `GET /pair/status`（同一份 `pairView()`，不含 token/私钥），**只有结构性派生值变化时** `location.reload()` —— 待授权→已配对、中心改名、码出现/消失、错误变化。**Last plan 与 RTT 是请求级实时值，每轮就地改文本（不整页重渲染）**，否则会一直闪。频率：配对中 2s，已配对/已失败 5s。浏览器侧轮询，relay 进程里没有新 timer。
 
-`/pair` 页展示白名单：码（仅 pending）、设备名（HTML 转义）、fingerprint 前 8 位、`scheme://host`、最近一次 plan 结果（状态码）、最近一次 relay ⇄ 中心 RTT（plan / report 两个 kind，`latestRtt()` 取的**就是上报给中心的那份采样**，不额外测量；无样本 `—`）。**永不**展示 device token / 私钥 / vk / upstream key。
+`/pair` 页展示白名单：码（仅 pending）、设备名（HTML 转义）、fingerprint 前 8 位、`scheme://host`、最近一次 plan 结果（状态码）、最近一次延迟（四 kind：`e2e` / `up` / `plan` / `report`，`latestRtt()` 取与上报同源的内存采样，不额外测量；其中**只有 `plan`/`report` 上报中心**，首字节类仅本页可见；无样本 `—`）。**永不**展示 device token / 私钥 / vk / upstream key。
 
 ## 数据面
 
@@ -141,11 +141,11 @@ RELAY_STATE_PATH / RELAY_DEVICE_NAME / RELAY_PAIR_PAGE / ALLOW_PRIVATE_UPSTREAMS
 | `upstream` | `executor.ts` 的 `attemptStartedAt`（`outboundFetch` 调用前） | 响应头到达 | ❌ | 真实 upstream 首字节（不含 plan、不含客户端上传） |
 | `e2e` | `main.ts` `handleProxy()` 入口 `receivedAt` | 响应头到达 | ❌ | **客户端感知的首字节**（含客户端上传 body + plan 往返 + 转发） |
 
-- **只统计最终交给客户端的那个响应**：换 hop 的失败尝试只进 report 的 `failures`，不产生延迟样本。retained 兜底透传（全链耗尽后回放最后一份 4xx）也不采样——那份 headers 在若干跳之前就到了，算进来是个无意义的数。因此恒有 `e2e ≥ upstream + plan`，差值就是「花在等中心/换 hop 上」的部分。
+- **只统计最终交给客户端的那个响应**：换 hop 的失败尝试只进 report 的 `failures`，不产生延迟样本。retained 兜底透传（全链耗尽后回放最后一份 4xx）也不采样——那份 headers 在若干跳之前就到了，算进来是个无意义的数。因此恒有 `e2e ≥ upstream + plan`，差值就是「花在等中心/换 hop 上」的部分。**已知例外**：非流式 2xx 之后的整包读体超限/中断会给客户端回 502，但样本已按上游响应头时刻记下（极罕见；`e2e` 会略微偏高，不为可观测性指标加状态位）。
 - **终点是响应头，不是首个内容 chunk**：后者已有 `token_records.ttft_ms`（流式才有），两者不能直接比——上游「先发头再憋内容」在 `ttft_ms − upstream` 上才看得出来。
 - **与 `latency_ms` / `ttft_ms` 的口径差异（有意保留）**：那两列的 relay 版本起点在 **plan 之后**（`executor.ts` 的 `startTime`），所以历史行里 relay 的 `ttft_ms` 天然比直连少一次 plan RTT；`e2e` 不参与那张表，也不改那两列的起点（改会让历史数据失去可比性）。
 - **采样点**：`plan`/`report` 在 `plan-client.postCenter()`，`pair/*` 不记；`upstream`/`e2e` 在 `executor.ts` 的 `sampleFirstReply()`（2xx 返回与 4xx 直接透传两处）。
-- **聚合**：relay 进程内 5h × 1min 桶（`src/relay/latency.ts`，300 桶/kind，纯内存，重启清零）。桶内只存 `count / sumMs / maxMs / lastMs` —— **原始样本不出 relay**。超时（15s fetch timeout throws）与负值/非有限值不计。
+- **聚合**：relay 进程内 5h × 1min 桶（`src/relay/latency.ts`，300 桶/kind，纯内存，重启清零）。桶内只存 `count / sumMs / maxMs / lastMs` —— **原始样本不出 relay**。超时（15s fetch timeout throws）、负值、非有限值，以及超过窗口长度（5h，时钟跳变）的离谱值均不计。
 - **上报**：`rttSnapshot()` 默认只取 `REPORTED_RTT_KINDS = ["plan", "report"]`（首字节类进快照也会被中心白名单丢弃，所以干脆不发），每次 report 带 `centerRtt = [上一分钟已闭合桶, 当前分钟实时桶] × 2 kind`（无样本的 kind 不占位，正常 ≤4 项）。report 自己的 RTT 只能在响应回来后才知道，所以它总在**下一次** report 里才被带上去（最后一次若之后无请求就留在内存里过时失效）；plan 无滞后。无流量 → 空数组，中心不写行。
 - **落库**：中心 `device_latency_buckets` 覆盖写（主键 device_id+kind+bucket_start），report 重试重传幂等；解析逐条自校验（kind 白名单、分钟对齐、5h 窗口内、count/sum/max 自洽、单样本 60s 上限），非法项静默丢弃，绝不让 RTT 数据让一次成功的 report 失败。中心侧实现未因首字节指标改动 —— **旧中心 / 新 relay、新中心 / 旧 relay 都成立，不需要同批升级**。
 - **展示**：`/admin/devices` 的 `RTT (5h)` 列不变（plan 的 `latest/avg/max` + tooltip 里的 report）；首字节类不上报，所以**中心侧看不到**。要看首字节就看 relay 自己的 `/pair` 页。
@@ -198,8 +198,8 @@ plan 请求带 `relayVersion`，中心维护 `MIN_RELAY_VERSION`（`src/routes/a
 | plan 429 `rate_limited` | 每 device plan/report >20 rps | 降低并发（进程内限流，不占 vk 配额） |
 | 413 | 本地 `GATEWAY_MAX_BODY_MB` 小于请求体 | 调大本端值（body 不经中心，中心上限不再约束） |
 | `502 upstream_error` | 全链失败且无可透传的 4xx | 看 relay 日志（不回显内网地址/上游名） |
-| 全部记录都是 `no_usage`（无 token） | relay 未注入 `stream_options.include_usage`，也未做估算兑底（旧版 relay 两件都没做）；或上游确实不发 usage 且估算合计为 0 | relay 与中心同批升级（report 的 `usage.estimated` 由中心转成 `status='estimated'`） |
-| 中断请求在 Records 里完全看不到 | 旧版 relay 中断时 `usage: null`、中心整行丢弃（直连会写零 token 状态行） | 同批升级；新版上报零 token + 中断 status |
+| 全部记录都是 `no_usage`（无 token） | relay 未注入 `stream_options.include_usage`，也未做估算兑底（旧版 relay 两件都没做）；或上游确实不发 usage 且估算合计为 0 | 升级 relay 到已含这两项能力的版本（report 的 `usage.estimated` 由中心转成 `status='estimated'`）；与本轮的延迟指标无关 |
+| 中断请求在 Records 里完全看不到 | 旧版 relay 中断时 `usage: null`、中心整行丢弃（直连会写零 token 状态行） | 同上：升级 relay 即可（新版上报零 token + 中断 status） |
 | 客户端几分钟收不到任何字节，`/pair` 页 report latency 长期 `—`，`relay_gap_count` 增长 | 上游连上了但不回响应头（中转挂死 / 连接黑洞）：请求卡在取响应头，走不到 `finish()` → 无 report、plan 10min 后过期计入 gap | 看 relay 日志的 `hop N upX ...: timeout` 定位具体 upstream；单次等待已被 `OUTBOUND_HEADERS_TIMEOUT_MS` 收敛到 120s，仍慢说明是多个 key/hop 逐个超时 |
 | `relay_gap_count` 增长 | relay 崩溃/断网导致 report 丢失 | 丢失即丢失（无本地库）；该 vk 配额最多紧 10 分钟 |
 

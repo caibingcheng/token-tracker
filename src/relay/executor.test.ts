@@ -179,7 +179,7 @@ describe("executePlan", () => {
       if (url.includes("u1.")) return jsonResponse(429, { error: "rate limited" });
       return jsonResponse(200, { choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } });
     });
-    const receivedAt = Date.now() - 5_000; // 客户端 5s 前就把请求发出去了（含 plan 往返 + 上传）
+    const receivedAt = Date.now() - 5_000; // 人为回拨 5s：模拟「plan 往返 + 客户端上传」已花的时间
     const res = await call(
       planOf([hopOf(), hopOf({ hopIndex: 1, upstreamId: 2, keyId: 21 })]),
       preparedOf(),
@@ -197,9 +197,27 @@ describe("executePlan", () => {
     expect(upstream[0]!.count).toBe(1);
     expect(e2e).toHaveLength(1);
     expect(e2e[0]!.count).toBe(1);
-    // e2e 含那次 plan 往返（本用例里就是 5s 的差值），所以必定远大于 upstream
+    // e2e = now − receivedAt（此处差值固定不少于 5s），必定远大于只含一次发送的 upstream
     expect(e2e[0]!.lastMs).toBeGreaterThanOrEqual(5_000);
     expect(upstream[0]!.lastMs).toBeLessThan(5_000);
+  });
+
+  it("首字节样本：429 被 keep 后同 key 重试成功时，只算成功那次（不污染均值）", async () => {
+    let calls = 0;
+    setOutboundFetchImpl(async () => {
+      calls++;
+      // 第一次 429：passthrough=last-business 会保留它，但随后同 key 重试
+      if (calls === 1) return jsonResponse(429, { error: "rate limited" });
+      return jsonResponse(200, { choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+    });
+    const res = await call(planOf([hopOf({ passthrough: "last-business" })]), preparedOf(), request(), "r1", Date.now());
+    expect(res.status).toBe(200);
+    expect(calls).toBe(2);
+    for (const kind of ["upstream", "e2e"] as const) {
+      const buckets = rttSnapshot(Date.now(), RTT_KINDS).filter((b) => b.kind === kind);
+      expect(buckets).toHaveLength(1);
+      expect(buckets[0]!.count).toBe(1);
+    }
   });
 
   it("首字节样本：未传 receivedAt（旧调用方）时不记 e2e，upstream 照记", async () => {
@@ -258,6 +276,8 @@ describe("executePlan", () => {
     const report = sendReportMock.mock.calls[0]![1] as any;
     expect(report.status).toBe("failed");
     expect(report.failures[0]).toMatchObject({ status: 302, cause: "http" });
+    // 3xx 不保留、不采样：客户端拿到的是 relay 自己的 502，不是上游首字节
+    expect(rttSnapshot(Date.now(), RTT_KINDS)).toEqual([]);
   });
 
   it("requiresPrivateNetwork + 本端未开 ALLOW_PRIVATE_UPSTREAMS → 跳过该 hop（不发请求）", async () => {
@@ -298,7 +318,11 @@ describe("executePlan", () => {
       return jsonResponse(400, { error: { message: "bad param", type: "invalid_request_error" } });
     });
     const res = await call(
-      planOf([hopOf({ retries: 1 }), hopOf({ hopIndex: 1, upstreamId: 2, keyId: 21 })])
+      planOf([hopOf({ retries: 1 }), hopOf({ hopIndex: 1, upstreamId: 2, keyId: 21 })]),
+      preparedOf(),
+      request(),
+      undefined,
+      Date.now()
     );
     expect(res.status).toBe(400);
     expect(calls).toBe(1);
@@ -312,6 +336,12 @@ describe("executePlan", () => {
       hasUsage: false,
     });
     expect(report.winner).toEqual({ hopIndex: 0, upstreamId: 1, keyId: 11 });
+    // 4xx-other 直接透传是真正交给客户端的响应：每 kind 恰好一条样本
+    for (const kind of ["upstream", "e2e"] as const) {
+      const buckets = rttSnapshot(Date.now(), RTT_KINDS).filter((b) => b.kind === kind);
+      expect(buckets).toHaveLength(1);
+      expect(buckets[0]!.count).toBe(1);
+    }
   });
 
   it("skipSiblingsOn：403/404 跳过同 upstream 剩余 key（换 upstream），401 只换 key", async () => {
@@ -686,6 +716,8 @@ describe("executePlan", () => {
     expect(report.usage).toMatchObject({ hasUsage: false });
     expect(report.failures).toHaveLength(2);
     expect(report.failures?.[1]).toMatchObject({ upstreamId: 2, cause: "network" });
+    // retained 兜底透传不采样：那份 headers 在若干跳之前就到过，算进来没有意义
+    expect(rttSnapshot(Date.now(), RTT_KINDS)).toEqual([]);
   });
 
   it("旧中心不下发 centerMaxResponseBufferMb（undefined）→ 兑退 50MB 常量", async () => {

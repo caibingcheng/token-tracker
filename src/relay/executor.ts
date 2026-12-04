@@ -303,10 +303,12 @@ async function runPlan(opts: ExecuteOptions, rid: string): Promise<Response> {
   const prepared = injectIncludeUsage ? ensureIncludeUsage(rawPrepared) : rawPrepared;
   const hops = plan.hops.map(normalizeHop);
   const startTime = Date.now();
-  // 首字节样本（分钟桶，与 /pair 页、中心 RTT 列同一份内存采样）：
+  // 首字节样本（分钟桶，与 /pair 页同一份内存采样，只上报 plan/report）：
   // 只统计「最终交给客户端的那个响应」的头到手时刻 —— 换 hop 的失败尝试只进 failures。
   // upstream = 开始发送 → 响应头；e2e = 客户端请求到达 relay → 响应头（含客户端上传与 plan 往返）。
   // retained 兜底透传不采样：那份 headers 在若干跳之前就到了，算进来会得到一个无意义的数。
+  // 已知例外：非流式 2xx 之后的整包读体超限/中断会给客户端回 502，但样本已经按上游头时
+  // 刻记了（极罕见路径，e2e 会略微偏高，不为可观测性指标加状态位）。
   const sampleFirstReply = (attemptStartedAt: number): void => {
     const now = Date.now();
     recordRtt("upstream", now - attemptStartedAt);
