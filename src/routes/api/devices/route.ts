@@ -15,8 +15,8 @@ export const dynamic = "force-dynamic";
  * Response: { success: true, data: [{ id, name }] }
  */
 export const GET = withAuth(async () => {
-  await initDatabase();
   try {
+    await initDatabase();
     return NextResponse.json({ success: true, data: await loadDeviceOptions() });
   } catch (error) {
     console.error("Error fetching devices:", error);

@@ -71,6 +71,16 @@ function IconAudit() {
   );
 }
 
+function IconData() {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" width="15" aria-hidden="true" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <ellipse cx="12" cy="5" rx="9" ry="3" />
+      <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+      <path d="M3 12a9 3 0 0 0 18 0" />
+    </svg>
+  );
+}
+
 export interface AdminSection {
   id: string;
   label: string;
@@ -85,6 +95,7 @@ export const ADMIN_SECTIONS: AdminSection[] = [
   { id: "security", label: "Security", description: "Admin key, TOTP, session policy", Icon: IconSecurity },
   { id: "display", label: "Display", description: "Display names, provider anonymization", Icon: IconDisplay },
   { id: "sync", label: "Sync", description: "Multi-instance push and ingest", Icon: IconSync },
+  { id: "data", label: "Data", description: "Archived aggregates, retention", Icon: IconData },
   { id: "devices", label: "Devices", description: "Relay sub nodes, pairing, tokens", Icon: IconDevices },
   { id: "audit", label: "Audit", description: "Admin operation log", Icon: IconAudit },
 ];

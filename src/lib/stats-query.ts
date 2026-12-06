@@ -43,6 +43,10 @@ export type StatsQueryResult =
   | StatItemWithGroupAndUserAgent[]
   | StatItem[];
 
+// 聚合查询的显式上界：created_at 是 ISO 字符串，这个常数大于任何真实时间戳，
+// 唯一作用是把 `created_at >= ?` 变成区间谓词，让 SQLite 选 created_at 索引。
+const FAR_FUTURE_ISO = "9999-12-31";
+
 // Agent 多选：unknown（IS NULL）与具体 UA 集合可同时成立，合成 OR；
 // 单选时只有一条分支，行为与之前一致。
 export function buildAgentUaWhereClause(
@@ -77,10 +81,16 @@ export function buildWhereClause(
       // 直比较 UTC 日界起始时刻：可命中 idx_token_records_created_at（strftime 套列不可命中）
       const utcStart = localDateKeyToUtcStartISO(dateFilter, timezoneOffsetMinutes);
       conditions.push(sql`${tokenRecords.createdAt} >= ${utcStart}`);
+      // 显式上界（远未来常数，不会排除任何真实行）：只有下界时 SQLite 对
+      // `group by provider, model` 会选覆盖索引 idx_provider_model_created_at 做全索引扫描
+      // （45 天窗口实测 428ms，冷缓存 31s）；补上上界后改走 created_at 范围扫描，96ms。
+      // 见 docs/agents/data-conventions.md「聚合索引选择」
+      conditions.push(sql`${tokenRecords.createdAt} < ${FAR_FUTURE_ISO}`);
     } else if (dateFilter instanceof Date) {
       conditions.push(
         sql`${tokenRecords.createdAt} >= ${dateFilter.toISOString()}`
       );
+      conditions.push(sql`${tokenRecords.createdAt} < ${FAR_FUTURE_ISO}`);
     }
   }
 

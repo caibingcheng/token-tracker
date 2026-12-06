@@ -407,10 +407,13 @@ export async function listDevices(): Promise<DeviceListItem[]> {
 
 export async function renameDevice(id: number, name: string): Promise<boolean> {
   await initDatabase();
+  const { invalidateDeviceOptionsCache } = await import("@/lib/dimension-filter");
   return withSkipCache(async () => {
     const rows = await db.select().from(devicesTable).where(eq(devicesTable.id, id));
     if (!rows[0]) return false;
     await db.update(devicesTable).set({ name }).where(eq(devicesTable.id, id));
+    // 设备展示名变了 → 筛选项里的设备名字跟着变
+    invalidateDeviceOptionsCache();
     return true;
   });
 }
@@ -441,11 +444,17 @@ export async function deleteDevice(
       .delete(devicePlansTable)
       .where(eq(devicePlansTable.deviceId, id))
       .returning({ planId: devicePlansTable.planId });
+    // 归档表（token_daily_total）只存日总量、无 device 维度，这次 UPDATE 不影响它；
+    // 若将来归档区开始存维度，这里必须 markArchiveDayDirty（UPDATE 不产生新 id，
+    // 归档的 id 水位发现不了），见 lib/stats/archive.ts 顶部注释。
     await db
       .update(tokenRecords)
       .set({ deviceId: null })
       .where(eq(tokenRecords.deviceId, id));
     await db.delete(devicesTable).where(eq(devicesTable.id, id));
+    // 设备选项缓存要重算（该 device 的 device_id 已置 NULL，不再出现在下拉里）
+    const { invalidateDeviceOptionsCache } = await import("@/lib/dimension-filter");
+    invalidateDeviceOptionsCache();
     return {
       fingerprint: row.fingerprint,
       name: row.name ?? null,

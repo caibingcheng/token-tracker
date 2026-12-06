@@ -14,16 +14,31 @@ import type { DimensionFilter } from "@/lib/dimension-filter";
 import { gte, sql } from "drizzle-orm";
 import { withSkipCache } from "@/lib/db/cache";
 
-// 近 30 天有记录（本机 + 推送）模型集合（与 model_prices 面板同源）
+// 近 30 天有记录（本机 + 推送）模型集合（与 model_prices 面板同源）。
+// 这是 30 天窗口的 DISTINCT model 全扫（2M 行库实测 ~200ms），而它只决定 Speed 表里
+// 哪些 model 行可见 —— 没必要每个 dashboard 请求都跑一次，这里做 60s 内存缓存
+// （与 model-prices-service 的 loadLocalModelRows 同 TTL 同理由）。
+const RECENT_MODELS_TTL_MS = 60_000;
+let recentActivityCache: { at: number; models: Set<string> } | null = null;
+
 async function loadRecentActivityModels(): Promise<Set<string>> {
-  const cutoff = new Date(Date.now() - RECENT_ACTIVITY_WINDOW_MS).toISOString();
+  const now = Date.now();
+  if (
+    recentActivityCache &&
+    now - recentActivityCache.at < RECENT_MODELS_TTL_MS
+  ) {
+    return recentActivityCache.models;
+  }
+  const cutoff = new Date(now - RECENT_ACTIVITY_WINDOW_MS).toISOString();
   const rows = (await withSkipCache(async () =>
     db
       .selectDistinct({ model: tokenRecords.model })
       .from(tokenRecords)
       .where(gte(tokenRecords.createdAt, cutoff))
   )) as Array<{ model: string }>;
-  return new Set(rows.map((r) => r.model));
+  const models = new Set(rows.map((r) => r.model));
+  recentActivityCache = { at: now, models };
+  return models;
 }
 
 // 延迟统计：TTFT（流式首 token）/ 总延迟 / 生成速度。

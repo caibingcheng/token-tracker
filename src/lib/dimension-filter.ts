@@ -10,6 +10,7 @@
 
 import { db, tokenRecords, devicesTable } from "@/lib/db";
 import { inArray, isNotNull } from "drizzle-orm";
+import { loadKeyDimensionOptions } from "@/lib/filter-options";
 
 export interface DimensionFilter {
   deviceIds: number[] | null;
@@ -31,10 +32,35 @@ export class DimensionFilterError extends Error {
   }
 }
 
+// 设备选项缓存：选项来自 `token_records.device_id` 的 DISTINCT（200 万行索引扫描 ~100ms），
+// 但值只有个位数。只缓存**原始值**（device_id 集合 + devices 行的 name/fingerprint），
+// 展示名仍然每次按最新数据拼 —— 所以设备改名/删除时需调 `invalidateDeviceOptionsCache()`。
+let deviceOptionsCache: {
+  at: number;
+  ids: Set<number>;
+  devices: Array<{ id: number; name: string | null; fingerprint: string }>;
+} | null = null;
+const DEVICE_OPTIONS_TTL_MS = 10 * 60_000;
+
+export function invalidateDeviceOptionsCache(): void {
+  deviceOptionsCache = null;
+}
+
+/** 写库后调用：出现新 device_id 时丢掉设备选项缓存（O(1)） */
+export function noteRecordDevice(deviceId: number | null | undefined): void {
+  if (deviceId == null || !deviceOptionsCache) return;
+  if (!deviceOptionsCache.ids.has(deviceId)) deviceOptionsCache = null;
+}
+
 /** 记录里出现过的设备（被删除的设备 device_id 已置 NULL，不会出现在这里） */
 export async function loadDeviceOptions(): Promise<
   Array<{ id: string; name: string }>
 > {
+  const cached = deviceOptionsCache;
+  if (cached && Date.now() - cached.at < DEVICE_OPTIONS_TTL_MS) {
+    return toDeviceOptions(cached.devices);
+  }
+
   const idRows = (await db
     .selectDistinct({ deviceId: tokenRecords.deviceId })
     .from(tokenRecords)
@@ -42,39 +68,40 @@ export async function loadDeviceOptions(): Promise<
   const ids = idRows
     .map((row) => row.deviceId)
     .filter((id): id is number => typeof id === "number");
-  if (ids.length === 0) return [];
+  const devices = ids.length
+    ? ((await db
+        .select({
+          id: devicesTable.id,
+          name: devicesTable.name,
+          fingerprint: devicesTable.fingerprint,
+        })
+        .from(devicesTable)
+        .where(inArray(devicesTable.id, ids))) as Array<{
+        id: number;
+        name: string | null;
+        fingerprint: string;
+      }>)
+    : [];
 
-  const devices = (await db
-    .select({
-      id: devicesTable.id,
-      name: devicesTable.name,
-      fingerprint: devicesTable.fingerprint,
-    })
-    .from(devicesTable)
-    .where(inArray(devicesTable.id, ids))) as Array<{
-    id: number;
-    name: string | null;
-    fingerprint: string;
-  }>;
+  deviceOptionsCache = { at: Date.now(), ids: new Set(ids), devices };
+  return toDeviceOptions(devices);
+}
 
+/** 记录里出现过的设备（带 name/fingerprint，供 device 筛选反找 id） */
+export async function loadDeviceEntries(): Promise<
+  Array<{ id: number; name: string | null; fingerprint: string }>
+> {
+  await loadDeviceOptions();
+  return deviceOptionsCache?.devices ?? [];
+}
+
+function toDeviceOptions(
+  devices: Array<{ id: number; name: string | null; fingerprint: string }>
+): Array<{ id: string; name: string }> {
   const labels = new Set(devices.map((d) => deviceLabel(d.name, d.fingerprint)));
   return Array.from(labels)
     .sort((a, b) => a.localeCompare(b))
     .map((label) => ({ id: label, name: label }));
-}
-
-/** 记录里出现过的 vk 名（= token_records.agent 的去重值） */
-export async function loadVkOptions(): Promise<
-  Array<{ id: string; name: string }>
-> {
-  const rows = (await db
-    .selectDistinct({ vkName: tokenRecords.agent })
-    .from(tokenRecords)) as Array<{ vkName: string }>;
-  return rows
-    .map((row) => row.vkName)
-    .filter((name): name is string => typeof name === "string")
-    .sort((a, b) => a.localeCompare(b))
-    .map((name) => ({ id: name, name }));
 }
 
 /** 选项值 → SQL 条件素材；任一名未命中 → DimensionFilterError（调用方转 400） */
@@ -85,33 +112,12 @@ export async function resolveDimensionFilter(
   let deviceIds: number[] | null = null;
   if (deviceNames.length > 0) {
     const wanted = new Set(deviceNames);
-    const idRows = (await db
-      .selectDistinct({
-        deviceId: tokenRecords.deviceId,
-      })
-      .from(tokenRecords)
-      .where(isNotNull(tokenRecords.deviceId))) as Array<{ deviceId: number | null }>;
-    const ids = idRows
-      .map((row) => row.deviceId)
-      .filter((id): id is number => typeof id === "number");
-    const deviceRows = ids.length
-      ? ((await db
-          .select({
-            id: devicesTable.id,
-            name: devicesTable.name,
-            fingerprint: devicesTable.fingerprint,
-          })
-          .from(devicesTable)
-          .where(inArray(devicesTable.id, ids))) as Array<{
-          id: number;
-          name: string | null;
-          fingerprint: string;
-        }>)
-      : [];
+    // 与选项下拉同源（带缓存）：避免每次带 device 筛选的请求都做一次 DISTINCT 全扫
+    const known = await loadDeviceEntries();
 
     const matched: number[] = [];
     const labels = new Set<string>();
-    for (const row of deviceRows) {
+    for (const row of known) {
       const label = deviceLabel(row.name, row.fingerprint);
       labels.add(label);
       if (wanted.has(label)) matched.push(row.id);
@@ -125,10 +131,8 @@ export async function resolveDimensionFilter(
 
   let resolvedVkNames: string[] | null = null;
   if (vkNames.length > 0) {
-    const rows = (await db
-      .selectDistinct({ vkName: tokenRecords.agent })
-      .from(tokenRecords)) as Array<{ vkName: string }>;
-    const known = new Set(rows.map((row) => row.vkName));
+    // 与 /api/keys 同源（带缓存）
+    const known = new Set(await loadKeyDimensionOptions());
     const unknown = vkNames.filter((name) => !known.has(name));
     if (unknown.length > 0) {
       throw new DimensionFilterError(`Unknown key: ${unknown.join(", ")}`);

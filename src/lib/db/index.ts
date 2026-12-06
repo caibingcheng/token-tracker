@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { wrapDatabaseClient, invalidateQueryCache } from "./cache";
 import { offsetMinutesToSqlModifiers } from "@/lib/timezone-utils";
-import { migrateColumns, migrateTokenRecordsModelColumns, migrateNamedRoutesTables, migrateNamedRouteTargetsNullableUpstream, migrateSyncInstancesTable, migrateIngestTokensTable, migrateDropUpstreamKeyDeviceId, backfillVirtualKeyFingerprints } from "./migrate";
+import { migrateColumns, migrateTokenRecordsModelColumns, migrateNamedRoutesTables, migrateNamedRouteTargetsNullableUpstream, migrateSyncInstancesTable, migrateIngestTokensTable, migrateDropUpstreamKeyDeviceId, backfillVirtualKeyFingerprints, migrateTokenRecordDimensionIndexes, migrateArchiveTables } from "./migrate";
 
 let db: any;
 let rawClient: any;
@@ -326,6 +326,10 @@ async function ensureClient() {
     CREATE INDEX IF NOT EXISTS idx_device_latency_buckets_start ON device_latency_buckets(bucket_start);
   `);
 
+  // 全时段聚合的归档区（幂等）：一天一行的日总量 + 归档水位/脏天标记。
+  // 语义与查询侧切分见 src/lib/stats/archive.ts
+  migrateArchiveTables(client);
+
   // 存量补列必须在所有 CREATE TABLE 之后执行：全新库先建表再补列，旧库表已存在、幂等补列
   migrateColumns(client, [
     {
@@ -397,6 +401,12 @@ async function ensureClient() {
     CREATE INDEX IF NOT EXISTS idx_token_records_device_created_at ON token_records(device_id, created_at);
     CREATE UNIQUE INDEX IF NOT EXISTS uq_virtual_keys_key_fingerprint ON virtual_keys(key_fingerprint);
   `);
+
+  // agent / user_agent 索引：schema-sqlite.ts 里声明的 idx_token_records_agent* 从未被
+  // 任何运行期代码创建过（只存在于 drizzle-kit 的 schema），而 agent 列就是 vk 名，
+  // Records 的 Key 筛选、vk 维度过滤、/api/keys|/api/agents 的 DISTINCT 都扫全表。
+  // 200 万行建索引约 2–5s，IF NOT EXISTS 保证只付一次。
+  migrateTokenRecordDimensionIndexes(client);
 
   // vk 指纹回填（幂等，只处理 key_fingerprint IS NULL 的行）：指纹只用于认证索引，
   // 缺失时 resolveVirtualKey 走全表解密回退，功能不受影响；解密失败的行保持 NULL。

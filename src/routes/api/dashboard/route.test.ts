@@ -233,6 +233,20 @@ async function insertDevice(name: string | null): Promise<number> {
   return id;
 }
 
+// 筛选只作用于 Today + Trends（range ≤ 30d 的 daily/dailyModels/dailyProviders/dailyAgents），
+// 全时段的 total 与 365 天 heatmap 不受筛选影响（走归档区），所以筛选断言一律看 daily 汇总。
+function sumDaily(json: {
+  data: { daily: Array<{ totalInput: number; count: number }> };
+}): { totalInput: number; count: number } {
+  return json.data.daily.reduce(
+    (acc, row) => ({
+      totalInput: acc.totalInput + Number(row.totalInput || 0),
+      count: acc.count + Number(row.count || 0),
+    }),
+    { totalInput: 0, count: 0 }
+  );
+}
+
 describe("dashboard route agent filter（UA 反找）", () => {
   it("未认证 401", async () => {
     const res = await dashboardGET(req("/api/dashboard"));
@@ -249,8 +263,30 @@ describe("dashboard route agent filter（UA 反找）", () => {
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.success).toBe(true);
-    expect(json.data.total[0].totalInput).toBe(100);
-    expect(json.data.total[0].count).toBe(1);
+    expect(sumDaily(json).totalInput).toBe(100);
+    expect(sumDaily(json).count).toBe(1);
+  });
+
+  it("total 与 heatmap 不受筛选影响（筛选只作用于 Today / Trends）", async () => {
+    await insertRecord({ provider: "openai", model: "gpt-4o", inputTokens: 100 });
+    await insertRecord({ provider: "anthropic", model: "claude-sonnet-4", inputTokens: 300 });
+
+    const token = await makeToken();
+    const res = await dashboardGET(
+      req("/api/dashboard?range=30d&provider=openai", token)
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    // 全时段总量与热力图恒为全量
+    expect(json.data.total[0].totalInput).toBe(400);
+    expect(json.data.total[0].count).toBe(2);
+    const heatmapInput = (json.data.heatmap as Array<{ totalInput: number }>).reduce(
+      (sum, row) => sum + Number(row.totalInput || 0),
+      0
+    );
+    expect(heatmapInput).toBe(400);
+    // 区间聚合受筛选
+    expect(sumDaily(json).totalInput).toBe(100);
   });
 
   it("agent=unknown 走 IS NULL user_agent 条件", async () => {
@@ -261,8 +297,8 @@ describe("dashboard route agent filter（UA 反找）", () => {
     const res = await dashboardGET(req("/api/dashboard?range=30d&agent=unknown", token));
     expect(res.status).toBe(200);
     const json = await res.json();
-    expect(json.data.total[0].totalInput).toBe(500);
-    expect(json.data.total[0].count).toBe(1);
+    expect(sumDaily(json).totalInput).toBe(500);
+    expect(sumDaily(json).count).toBe(1);
   });
 
   it("多选 agent：UA 并集（unknown 与具体 agent 同选）", async () => {
@@ -276,8 +312,8 @@ describe("dashboard route agent filter（UA 反找）", () => {
     );
     expect(res.status).toBe(200);
     const json = await res.json();
-    expect(json.data.total[0].totalInput).toBe(600);
-    expect(json.data.total[0].count).toBe(2);
+    expect(sumDaily(json).totalInput).toBe(600);
+    expect(sumDaily(json).count).toBe(2);
   });
 
   it("多选 agent 里有未知名字 → 400（列出未命中的名字）", async () => {
@@ -301,16 +337,16 @@ describe("dashboard route agent filter（UA 反找）", () => {
     const byDevice = await dashboardGET(req("/api/dashboard?range=30d&device=edge-a", token));
     expect(byDevice.status).toBe(200);
     const deviceJson = await byDevice.json();
-    expect(deviceJson.data.total[0].totalInput).toBe(100);
-    expect(deviceJson.data.total[0].count).toBe(1);
+    expect(sumDaily(deviceJson).totalInput).toBe(100);
+    expect(sumDaily(deviceJson).count).toBe(1);
     // device 维度同样作用于 provider / model / agent 维度统计
     expect(deviceJson.data.topProviders[0].count).toBe(1);
 
     const byVk = await dashboardGET(req("/api/dashboard?range=30d&vk=vk-a", token));
     expect(byVk.status).toBe(200);
     const vkJson = await byVk.json();
-    expect(vkJson.data.total[0].totalInput).toBe(600);
-    expect(vkJson.data.total[0].count).toBe(2);
+    expect(sumDaily(vkJson).totalInput).toBe(600);
+    expect(sumDaily(vkJson).count).toBe(2);
 
     const bad = await dashboardGET(req("/api/dashboard?range=30d&device=nope", token));
     expect(bad.status).toBe(400);
@@ -332,8 +368,8 @@ describe("dashboard route agent filter（UA 反找）", () => {
     );
     expect(res.status).toBe(200);
     const json = await res.json();
-    expect(json.data.total[0].totalInput).toBe(400);
-    expect(json.data.total[0].count).toBe(2);
+    expect(sumDaily(json).totalInput).toBe(400);
+    expect(sumDaily(json).count).toBe(2);
   });
 
   it("多选 model：并集 + 未命名单独 400", async () => {
@@ -365,8 +401,8 @@ describe("dashboard route agent filter（UA 反找）", () => {
     );
     expect(res.status).toBe(200);
     const json = await res.json();
-    expect(json.data.total[0].totalInput).toBe(120);
-    expect(json.data.total[0].count).toBe(1);
+    expect(sumDaily(json).totalInput).toBe(120);
+    expect(sumDaily(json).count).toBe(1);
   });
 
   it("未知 agent → 400", async () => {

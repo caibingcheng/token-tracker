@@ -18,6 +18,8 @@ import { maybeSweep } from "@/lib/device/store";
 import { db, devicePlansTable, initDatabase, tokenRecords, upstreamsTable, virtualKeysTable } from "@/lib/db";
 import { invalidateQueryCache, withSkipCache } from "@/lib/db/cache";
 import { createProxyDeps, saveResponseBinding } from "@/lib/gateway/proxy-deps";
+import { noteRecordValues } from "@/lib/filter-options";
+import { noteRecordDevice } from "@/lib/dimension-filter";
 import { parseRttBuckets, recordRttBuckets } from "@/lib/device/latency";
 
 const REPORT_BODY_LIMIT = 8 * 1024;
@@ -162,6 +164,14 @@ export const POST = withDeviceAuth(async (request: NextRequest, device: DeviceCo
           deviceId: device.id,
         });
       });
+      // 筛选项缓存：新 provider/model/key/UA/device 出现时丢掉对应维度（O(1)）
+      noteRecordValues({
+        provider: upstream?.name ?? "unknown",
+        model: winnerHop.realModel ?? plan.requestModel ?? "unknown",
+        agent: vk?.name ?? "unknown",
+        userAgent: plan.userAgent ?? null,
+      });
+      noteRecordDevice(device.id);
     }
   }
 

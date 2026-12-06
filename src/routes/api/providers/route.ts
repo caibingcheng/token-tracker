@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { db, initDatabase } from "@/lib/db";
-import { tokenRecords } from "@/lib/db";
+import { initDatabase } from "@/lib/db";
 import { withAuth } from "@/lib/auth/guard";
+import { loadProviderOptions } from "@/lib/filter-options";
 
 export const dynamic = "force-dynamic";
 import { anonymizeProvider, loadHiddenProviderGroups } from "@/lib/provider-utils";
@@ -22,23 +22,13 @@ import { anonymizeProvider, loadHiddenProviderGroups } from "@/lib/provider-util
  * }
  */
 export const GET = withAuth(async () => {
-  await initDatabase();
   try {
+    await initDatabase();
     const groups = await loadHiddenProviderGroups();
 
-    // Query all unique provider names from the token_records table
-    const rows = await db
-      .selectDistinct({
-        provider: tokenRecords.provider,
-      })
-      .from(tokenRecords);
+    // 去重值来自筛选缓存（见 lib/filter-options）；匿名化仍然每次按最新配置计算
+    const allProviderNames = await loadProviderOptions();
 
-    // Extract provider names into a flat array
-    const allProviderNames: string[] = rows
-      .map((row: any) => row.provider)
-      .filter((name: any): name is string => name !== null && name !== undefined);
-
-    // Anonymize each provider name for the response
     const anonymizedList = allProviderNames.map((realName) => {
       const displayName = anonymizeProvider(realName, allProviderNames, groups);
       return {

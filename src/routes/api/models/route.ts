@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { db, initDatabase } from "@/lib/db";
-import { tokenRecords } from "@/lib/db";
+import { initDatabase } from "@/lib/db";
 import { normalizeModel } from "@/lib/model-utils";
 import { loadHiddenProviderGroups } from "@/lib/provider-utils";
 import { loadModelAliases } from "@/lib/auth/settings";
 import { withAuth } from "@/lib/auth/guard";
+import { loadModelDimensionOptions } from "@/lib/filter-options";
 
 export const dynamic = "force-dynamic";
 import { getDisplayName } from "@/lib/model-registry";
@@ -25,20 +25,13 @@ import { getDisplayName } from "@/lib/model-registry";
  * }
  */
 export const GET = withAuth(async () => {
-  await initDatabase();
   try {
+    await initDatabase();
     const groups = await loadHiddenProviderGroups();
     const aliases = await loadModelAliases();
 
-    // Query all unique (model, provider) pairs
-    const query = db
-      .selectDistinct({
-        model: tokenRecords.model,
-        provider: tokenRecords.provider,
-      })
-      .from(tokenRecords);
-
-    const rows = await query;
+    // 去重值来自筛选缓存（见 lib/filter-options）；归一化/展示名每次按最新配置计算
+    const rows = await loadModelDimensionOptions();
 
     // Normalize with provider and deduplicate
     const normalizedSet = new Set<string>();

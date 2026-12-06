@@ -61,6 +61,9 @@ TRUSTED_PROXY=false
 # 可选：进阶（代码保留 env 支持，不在 .env.example 中）
 API_CACHE_TTL_MS=10000              # SELECT 缓存 TTL（毫秒），默认 10000，0 关闭
 API_CACHE_MAX_SIZE=1000             # 缓存最大条目数，默认 1000
+ARCHIVE_INTERVAL_MS=21600000        # 全时段归档任务间隔（毫秒），默认 6 小时
+ARCHIVE_START_DELAY_MS=30000        # 启动后首轮归档的延迟（毫秒），默认 30s
+# ARCHIVE_DISABLED=1                # 关闭归档调度（admin POST /api/admin/archive 仍可手动触发）
 GATEWAY_MAX_BODY_MB=32              # 代理请求体上限（MB），默认 32；超限 413
 ALLOW_PRIVATE_UPSTREAMS=false       # 设为 true 允许上游指向内网/环回/元数据地址（内网自建 LLM 逃生开关）
 # API_CACHE_DEBUG=true              # 设为 true 在日志中输出缓存命中/未命中

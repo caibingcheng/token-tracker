@@ -227,6 +227,43 @@ export function migrateNamedRouteTargetsNullableUpstream(client: any): void {
   `);
 }
 
+// token_records 维度列索引（幂等）。agent 列存的是 vk 名，user_agent 列是原始 UA；
+// 两者都只出现在筛选/DISTINCT 路径上，缺索引时 200 万行要扫 0.5s+。
+// 单列 idx_token_records_agent 不必单独建：复合索引前导列就是 agent，等值查询同样命中。
+export function migrateTokenRecordDimensionIndexes(client: any): void {
+  client.exec(`
+    CREATE INDEX IF NOT EXISTS idx_token_records_agent_created_at ON token_records(agent, created_at);
+    CREATE INDEX IF NOT EXISTS idx_token_records_user_agent ON token_records(user_agent);
+  `);
+}
+
+// 全时段聚合归档表（幂等）。放在 migrate 而不是 stats/archive，避开 db/index → archive
+// → db/index 的循环导入；archive 侧只负责读写。
+export function migrateArchiveTables(client: any): void {
+  client.exec(`
+    CREATE TABLE IF NOT EXISTS token_daily_total (
+      utc_day TEXT PRIMARY KEY,
+      input INTEGER NOT NULL DEFAULT 0,
+      cache_read INTEGER NOT NULL DEFAULT 0,
+      cache_write INTEGER NOT NULL DEFAULT 0,
+      output INTEGER NOT NULL DEFAULT 0,
+      request_count INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS archive_days (
+      utc_day TEXT PRIMARY KEY,
+      source_max_id INTEGER NOT NULL DEFAULT 0,
+      source_row_count INTEGER NOT NULL DEFAULT 0,
+      purged INTEGER NOT NULL DEFAULT 0,
+      archived_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS archive_dirty (
+      utc_day TEXT PRIMARY KEY,
+      reason TEXT,
+      created_at TEXT NOT NULL
+    );
+  `);
+}
+
 // vk 认证索引键回填（幂等）：只处理 key_fingerprint IS NULL 的行。
 // GATEWAY_SECRET 缺失 → 跳过（resolveVirtualKey 保留全表解密回退，功能不受影响）；
 // 单行解密失败也不阻塞（该行保持 NULL，继续走回退路径）。

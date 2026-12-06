@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { initDatabase } from "@/lib/db";
 import { withAuth } from "@/lib/auth/guard";
-import { loadVkOptions } from "@/lib/dimension-filter";
+import { loadKeyDimensionOptions } from "@/lib/filter-options";
 
 export const dynamic = "force-dynamic";
 
@@ -14,9 +14,16 @@ export const dynamic = "force-dynamic";
  * Response: { success: true, data: [{ id, name }] }
  */
 export const GET = withAuth(async () => {
-  await initDatabase();
   try {
-    return NextResponse.json({ success: true, data: await loadVkOptions() });
+    await initDatabase();
+    // 去重值来自筛选缓存（见 lib/filter-options）
+    const names = (await loadKeyDimensionOptions())
+      .slice()
+      .sort((a, b) => a.localeCompare(b));
+    return NextResponse.json({
+      success: true,
+      data: names.map((name) => ({ id: name, name })),
+    });
   } catch (error) {
     console.error("Error fetching keys:", error);
     return NextResponse.json(

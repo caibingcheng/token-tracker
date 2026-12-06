@@ -14,6 +14,9 @@ import {
   DimensionFilterError,
 } from "@/lib/dimension-filter";
 import { withSkipCache } from "@/lib/db/cache";
+import {
+  recordsWindowStartISO,
+} from "@/lib/records-window";
 import { withAuth } from "@/lib/auth/guard";
 
 export const dynamic = "force-dynamic";
@@ -100,6 +103,12 @@ export const GET = withAuth(async (request: NextRequest) => {
       }
 
       const conditions: SQL[] = [];
+
+      // 明细查询窗口：只查最近 RECORDS_MAX_RANGE_DAYS 天（与 Dashboard range 上限一致）。
+      // 无论前端传不传 startDate，都以这个下界为准；更早的明细只能从备份恢复。
+      conditions.push(
+        gte(tokenRecords.createdAt, recordsWindowStartISO())
+      );
 
       if (agentParams.length > 0) {
         const uaRows = await db

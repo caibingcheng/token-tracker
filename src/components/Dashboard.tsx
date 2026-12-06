@@ -62,7 +62,6 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
   const { setSidebarActions } = useSidebarActions();
   const [stats, setStats] = useState<Stats | null>(null);
   const [topModels, setTopModels] = useState<ModelStat[]>([]);
-  const [totalTopModels, setTotalTopModels] = useState<ModelStat[]>([]);
   const [todayTopModels, setTodayTopModels] = useState<ModelStat[]>([]);
   const [dailyTopModels, setDailyTopModels] = useState<Record<string, ModelStat[]>>({});
   const [topProviders, setTopProviders] = useState<ProviderStat[]>([]);
@@ -328,7 +327,7 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
           return;
         }
 
-        const { total, totalDays, totalTopModels, today, yesterday, daily, models, todayModels, dailyModels, topProviders, dailyProviders, topAgents, dailyAgents, heatmap, hourly, latency, timezoneOffsetMinutes: responseTimezoneOffsetMinutes } = json.data;
+        const { total, totalDays, today, yesterday, daily, models, todayModels, dailyModels, topProviders, dailyProviders, topAgents, dailyAgents, heatmap, hourly, latency, timezoneOffsetMinutes: responseTimezoneOffsetMinutes } = json.data;
 
         setTotalDays(Number(totalDays) || 0);
 
@@ -394,26 +393,6 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
 
         setTopModels(
           models?.map((m: ModelStat) => ({
-            group: m.group,
-            canonicalId: m.canonicalId || m.group,
-            displayName: m.displayName || m.group,
-            totalInput: Number(m.totalInput || 0),
-            totalOutput: Number(m.totalOutput || 0),
-            totalInputCached: Number(m.totalInputCached || 0),
-            totalInputUncached: Number(m.totalInputUncached || 0),
-            totalCacheWrite: Number(m.totalCacheWrite || 0),
-            count: Number(m.count || 0),
-            totalCost: Number(m.totalCost || 0),
-            costPerMillionTokens: Number(m.costPerMillionTokens || 0),
-            costPerMillionInput: Number(m.costPerMillionInput || 0),
-            costPerMillionCacheRead: Number(m.costPerMillionCacheRead || 0),
-            costPerMillionCacheWrite: Number(m.costPerMillionCacheWrite || 0),
-            costPerMillionOutput: Number(m.costPerMillionOutput || 0),
-          })) ?? []
-        );
-
-        setTotalTopModels(
-          totalTopModels?.slice(0, 5).map((m: ModelStat) => ({
             group: m.group,
             canonicalId: m.canonicalId || m.group,
             displayName: m.displayName || m.group,
@@ -795,7 +774,7 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
         </section>
 
         <section id="stats-section" className="scroll-mt-28">
-          <StatsCards stats={stats} totalDays={totalDays} loading={loading} error={error} topModels={totalTopModels} />
+          <StatsCards stats={stats} totalDays={totalDays} loading={loading} error={error} showCost={false} showTopModels={false} />
         </section>
 
         <section id="today-section" className="scroll-mt-28">

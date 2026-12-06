@@ -421,6 +421,14 @@ export function createProxyDeps(): ProxyDeps {
         // fire-and-forget 通知推送 worker（未配置同步时零开销）
         const { syncPusher } = await import("@/lib/sync/pusher");
         syncPusher.notify();
+        // 筛选项缓存：出现从未见过的 provider/model/key/UA 时丢掉对应维度（O(1)）
+        const { noteRecordValues } = await import("@/lib/filter-options");
+        noteRecordValues({
+          provider: usage.provider,
+          model: usage.model,
+          agent: usage.agent,
+          userAgent: usage.userAgent ?? null,
+        });
       });
     },
 

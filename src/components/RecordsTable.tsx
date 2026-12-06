@@ -5,6 +5,7 @@ import { formatNumber, formatFullNumber, formatLatencyMs } from "@/lib/number-ut
 import { useNumberFormat } from "./NumberFormatContext";
 import { apiFetch } from "@/lib/client/api-client";
 import { DEFAULT_RECORD_COLUMNS, type RecordColumnId } from "@/lib/records-columns";
+import { RECORDS_MAX_RANGE_DAYS } from "@/lib/records-window";
 
 export interface Record {
   id: number;
@@ -693,6 +694,7 @@ export default function RecordsTable({
                 className="h-10 px-0 text-center text-base tabular-nums border border-gray-200 rounded bg-gray-50 focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
               of <span className="tabular-nums">{totalPages}</span>
+              <span className="ml-1 text-xs text-gray-400">· last {RECORDS_MAX_RANGE_DAYS}d</span>
             </span>
             <PagerButton
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
@@ -707,6 +709,9 @@ export default function RecordsTable({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <span className="text-sm text-gray-600">
                 Page {page} of {totalPages}
+                <span className="ml-2 text-xs text-gray-400">
+                  · last {RECORDS_MAX_RANGE_DAYS} days
+                </span>
               </span>
               <div className="flex items-center gap-2">
                 <PagerButton onClick={() => setPage(1)} disabled={isFirstPage} label="First page">
