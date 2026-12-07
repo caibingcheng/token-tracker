@@ -9,12 +9,24 @@
 // 两轮：API_CACHE_TTL_MS=0（真实计算量）与默认 10s（命中 SELECT 缓存）。
 import { spawn } from "node:child_process";
 import Database from "better-sqlite3";
+import { existsSync } from "node:fs";
+import path from "node:path";
 
 const PORT = Number(process.env.PERF_PORT || 3999);
 const DB_PATH = process.env.SQLITE_DATABASE_PATH || "";
 const ADMIN_KEY = ["perf", "bench", "admin", "key"].join("-");
-if (!DB_PATH || DB_PATH.includes("data/token-tracker.db")) {
+// 同 perf-compare.mts：归一化后比 basename + 相对片段，堵住反斜杠/大小写绕过
+const normalized = path.resolve(DB_PATH || ".").toLowerCase().replace(/\\/g, "/");
+if (
+  !DB_PATH ||
+  path.basename(normalized) === "token-tracker.db" ||
+  normalized.endsWith("/data/token-tracker.db")
+) {
   console.error("refusing to run: set SQLITE_DATABASE_PATH to a COPY of the database");
+  process.exit(1);
+}
+if (!existsSync(DB_PATH)) {
+  console.error(`refusing to run: ${DB_PATH} does not exist (copy the db first)`);
   process.exit(1);
 }
 {

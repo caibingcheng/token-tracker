@@ -93,7 +93,7 @@ export const PUT = withAuth(async (request: NextRequest) => {
         return NextResponse.json(
           {
             success: false,
-            error: `retentionDays must be an integer >= ${MIN_RETENTION_DAYS}（hourly 图与延迟统计只来自原始明细，窗口不能短于 Dashboard 的最大区间）`,
+            error: `retentionDays must be an integer >= ${MIN_RETENTION_DAYS} (the hourly chart and latency stats read raw rows only)`,
           },
           { status: 400 }
         );

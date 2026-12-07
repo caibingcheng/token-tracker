@@ -204,6 +204,52 @@ describe("archive pass", () => {
     expect(total).toBe(125);
   });
 
+  it("保留窗口前移：刚退出窗口的那一天会被归档（否则每天丢一天）", async () => {
+    const day1 = new Date("2026-06-01T12:00:00.000Z");
+    const day2 = new Date("2026-06-02T12:00:00.000Z");
+    // 2026-04-17 = cutoff(day1)：day1 时还在窗口内（由 raw 服务），day2 时退出窗口
+    await insertAt("2026-04-17T05:00:00.000Z", { input: 500 });
+    await insertAt(`${daysAgo(90)}T05:00:00.000Z`, { input: 100 });
+
+    const r1 = await runArchivePass(day1);
+    expect(r1.cutoffDay).toBe("2026-04-17");
+    expect((await queryGlobalTotal()).totalInputUncached).toBe(600);
+
+    const r2 = await runArchivePass(day2);
+    expect(r2.cutoffDay).toBe("2026-04-18");
+    // 04-17 退出窗口后必须从 raw 折叠进归档，总量不能变
+    const total = await queryGlobalTotal();
+    expect(total.totalInputUncached).toBe(600);
+    expect(total.count).toBe(2);
+  });
+
+  it("UTC 以西时区（tzOffset > 0）：边界天不会被 raw 段覆盖掉", async () => {
+    await insertAt("2026-04-16T10:00:00.000Z", { input: 100 }); // < cutoff → 归档
+    await insertAt("2026-04-17T00:30:00.000Z", { input: 20 }); // >= cutoff → raw；本地日仍是 04-16
+    await runArchivePass(NOW);
+
+    const days = await queryGlobalDaily(365, 480); // UTC-8
+    expect(days.reduce((s, d) => s + d.totalInput, 0)).toBe(120);
+    expect(days.find((d) => d.group === "2026-04-16")?.totalInput).toBe(120);
+  });
+
+  it("整天 raw 被删：归档行跟着清掉，不留幻影", async () => {
+    await insertAt(`${daysAgo(90)}T01:00:00.000Z`, { input: 160 });
+    await runArchivePass(NOW);
+    expect((await queryGlobalTotal()).totalInputUncached).toBe(160);
+
+    await withSkipCache(async () => {
+      const { getRawClient } = await import("@/lib/db");
+      getRawClient().prepare("DELETE FROM token_records").run();
+    });
+    await markArchiveDayDirty(daysAgo(90), "test whole-day delete");
+    await runArchivePass(NOW);
+
+    const total = await queryGlobalTotal();
+    expect(total.totalInputUncached).toBe(0);
+    expect(total.count).toBe(0);
+  });
+
   it("watermark 只推进到本轮开始时的 max(id)", async () => {
     await insertAt(`${daysAgo(90)}T01:00:00.000Z`, { input: 10 });
     await runArchivePass(NOW);

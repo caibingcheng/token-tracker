@@ -28,7 +28,7 @@
 聚合不因 status 剔除任何行。
 
 ## Dashboard 视图
-- **筛选作用范围**：Agent / Provider / Model / Device / Key 五个下拉只影响 **Today / Yesterday 与 Trends**（daily、Top 5 Models/Providers/Agents、hourly、延迟统计）—— 这些区块的时间范围恒 ≤ 30 天，全部来自 raw 明细。**Total Summary 与 Usage Heatmap 不受筛选影响**（恒为全量），因为全时段数据来自归档区（日粒度、无维度），筛选时无法参与；两处需在 UI 上标明“全部时间 · 不受筛选影响”
+- **筛选作用范围**：Agent / Provider / Model / Device / Key 五个下拉只影响 **Today / Yesterday 与 Trends**（daily、Top 5 Models/Providers/Agents、hourly、延迟统计）—— 这些区块的时间范围恒 ≤ 30 天，全部来自 raw 明细。**Total Summary 与 Usage Heatmap 不受筛选影响**（恒为全量），因为全时段数据来自归档区（日粒度、无维度），筛选时无法参与；两处 UI 已标注「· all time, ignores filters」（`StatsCards` / `UsageHeatmap`，移动端 `MobileSummary` 的 total 卡片带 `· all time`）
 - **多维筛选**（`src/components/MultiSelect.tsx`，Dashboard 与 Records 共用）：Agent / Provider / Model / Device / Key 五个下拉支持搜索、复选、Select all（作用于当前搜索结果）、Clear；空选 = 不筛选（等价旧 `all`）。选中值以**重复 query 参数**传递（`?agent=a&agent=b`），服务端 `parseFilterValues()`（`src/lib/filter-params.ts`）过滤空串与 `all` 并去重；每个维度按**去重前**的原始参数计数，值数 ≤100、单值 ≤128 字符，单值链接向后兼容。超限或任一名未命中均 →400，后者在错误信息中列出该维度未命中的名字。解析→SQL 条件：Provider/Model 由 `resolveProviderFilters` / `resolveNormalizedModelFilters`（带手动 model aliases，与 `/api/records` 一致）逐名解析取并集；Agent 由 `resolveAgentUserAgentsMulti` 取 UA 并集，多选时 `unknown` 与具体 agent 可同时命中（`buildAgentUaWhereClause` 生成 `OR(user_agent IS NULL, user_agent IN (...))`）；Device / Key 由 `resolveDimensionFilter()`（`src/lib/dimension-filter.ts`）解析 —— `?device=` 是设备展示名（`devices.name`，空则 fingerprint 前 8 位）反找 `device_id` 取并集，`?vk=` 是 `token_records.agent` 列（vk 名）精确匹配，同步推送来源带 `remote/{instance}/` 前缀；两者最终落到 `buildWhereClause` 第 6 参数 `dimensionFilter`
 - **选项值缓存**（`src/lib/filter-options.ts` + `dimension-filter.ts`）：「记录里出现过哪些 provider / model / agent / vk / device」这类 DISTINCT 在全表/全索引扫描下要 100–270ms（200 万行），Dashboard 开局要拿五份，服务端串行执行合计约 0.6s。现在五个端点共用一份进程内缓存，**首次扫描后命中 ~2–3ms**。语义：
   - 只缓存**原始值**（provider 名、`(model, provider)` 对、原始 UA、vk 名、device 行），归一化 / 匿名化 / Agent 派生都在读时算 → 改 model_aliases / hidden_providers / agent_aliases **不需要失效缓存**
@@ -43,7 +43,7 @@
 
 ## 全时段聚合与归档区（`src/lib/stats/archive.ts`）
 
-> 2M 行规模下，Dashboard 曾经每次打开都把两条「全表聚合」跑一遍（45 天窗口实测：全时段总量 710ms、全时段 Top Models 3.5s、365 天热力图 1.0s），且都在唯一的事件循环上同步执行，会卡住网关。现在改为「归档区 + raw 窗口」双源。
+> 2M 行规模下，Dashboard 曾经每次打开都把两条「全表聚合」跑一遍（45 天窗口早期实测：全时段总量 710ms、全时段 Top Models 3.5s、365 天热力图 1.0s；`bench/PERF-2M.md` 的 657ms / 3442ms / 1053ms 属另一轮不同副本的测量），且都在唯一的事件循环上同步执行，会卡住网关。现在改为「归档区 + raw 窗口」双源。
 
 - **口径收缩**：Total Summary **不再有全时段成本与全时段 Top Models**（那两者需要 per-model 全时段聚合，是最贵的一条查询）。成本与 Top Models 只在 Trends（range ≤30d）里按区间展示
 - **数据源矩阵**：Total Summary = `token_daily_total`（`utc_day < cutoff`）+ raw（`created_at >= cutoff`）；Heatmap = 同上两段按日输出；Today / Trends / hourly / 延迟 / Records = 纯 raw（均 ≤30 天）
@@ -52,10 +52,13 @@
   - `cutoff` 是 **exclusive**：`utc_day < cutoff` 归归档区、`>= cutoff` 归 raw，两边不重不漏
   - Heatmap 归档段键是 **UTC 日**，raw 段键是**浏览器本地日**；两段日集合按 cutoff 天然不相交。唯一差异：30 天以前的热力图格子日界按 UTC（偏差 ≤8 小时，365 天图上不可见），30 天内必须走 raw 才能与 Trends 点选联动对齐
 - **保留天数**：settings `archive_retention_days`（默认 45，**下限 31**）。下限的来源：hourly 图与延迟统计（range 上限 30d）只能来自原始明细，日聚合给不出小时分布也算不出 p50 —— 窗口一短这两块就会缺数据。调大保留天数（cutoff 提前）时，窗口内的归档行会被 `DELETE` 掉、回退为 raw 提供（raw 不删，不会丢数）
-- **归档一轮（`runArchivePass`）**：① 裁掉窗口内的归档行 → ② 找候选天（`id > archive_last_seen_id` 且 `created_at < cutoff` 的天 + `archive_dirty` 里的天）→ ③ 逐天重建（**一天一事务**：DELETE + INSERT + 读回校验，天与天之间 `setImmediate` 让出事件循环）→ ④ 无失败时 cutoff 推到保留窗口边界，有失败时回退到 `archive_days` 的连续边界 → ⑤ 推进 id 水位，最后 `invalidateQueryCache()`。首次全量回填 2M 行/956 天实测 4.6s，之后每轮 1ms 量级
+- **归档一轮（`runArchivePass`）**：① 裁掉窗口内的归档行 → ② 找候选天（`id > archive_last_seen_id` 且 `created_at < cutoff` 的天 + `archive_dirty` 里的天 + **窗口出口带** `[上一个 cutoff, 新 cutoff)` 内的天）→ ③ 逐天重建（**一天一事务**：DELETE + INSERT + 读回校验，天与天之间 `setImmediate` 让出事件循环）→ ④ **全部成功**才把 cutoff 推到保留窗口边界，**有失败**则退到「最早失败的那一天」（之前的天都已重建成功，允许回退）→ ⑤ 推进 id 水位，最后 `invalidateQueryCache()`。首次全量回填 2M 行/956 天实测 4.6s，之后每轮 1ms 量级
+- **窗口出口带为什么必需**：cutoff 每天前移一天，刚退出窗口那天的行 `id` 全部早于水位、`created_at` 又不再满足新的 `< cutoff` 条件 —— 单靠 id 水位永远看不见它，不按时间带单独捞出来就会**每过一天漏一天**的全时段统计（回归用例：`archive.test.ts` 的「保留窗口前移」）。
+- **空天 / 整日删除**：重建时若该天 raw 行数为 0 —— `archive_days.purged=1`（raw 已被策略清理）→ 保留归档行；否则（数据被删干净 / 本来就没数据）→ **同时删掉归档行**，否则删了记录归档区还会永久多算。
 - **校验即成功**：单天重建后读回落库行，与重新从 raw 聚合的结果逐字段比对；不一致抛错回滚，`archive_days` 不写、cutoff 不前进，下一轮重试。**cutoff 只在校验通过后单调推进**
 - **迟到数据**：sync ingest 在 `epoch` 不一致时会把水位重置为 0 重推历史，B 端停机超过保留窗口后补推、或 A 端从备份恢复，都会把记录插进 cutoff 之前的旧天。id 水位能发现它们，那一轮整日重建（DELETE + INSERT，不是累加，避免重复计数）。**触发时机**：ingest 写入后如果本批最早的 `created_at` 落在 cutoff 之前，调 `requestArchivePass()`（60s 去抖、不阻塞响应）立刻跑一轮；否则等调度（默认 6h）。因此迟到的旧记录在 Total Summary 里最晚一个调度周期可见（补推场景基本是秒级）
 - **UPDATE / DELETE 类改动**：`id` 不变，水位发现不了 → 必须显式标脏（`archive_dirty`）。当前有两处：① 删设备把 `device_id` 置 NULL（归档表无 device 维度，暂不影响）；② `DELETE /api/admin/sync-instances/{uid}?deleteRecords=1` 删远程记录（已实现：删前查出 cutoff 之前受影响的天 → 删后标脏 → 立即重建，否则归档区会永久多算已删数据）
+- **`created_at` 格式前提**：归档与所有聚合都用**字符串区间比较**（`created_at >= ?`）与 `substr(created_at, 1, 10)` 归 UTC 日，所以 `created_at` 必须是 ISO Z。本机写入由 `$defaultFn`/SQLite default 保证；sync ingest 在 `validateIngestPayload()` 里把对端时间 **`new Date(x).toISOString()` 归一化**（非法时间直接丢该条），不要再改成“只校验 `Date.parse` 通过” —— 否则一个非 ISO 形态（`2026/01/02 …`、带偏移）会被静默错桶、`strftime` 还会返回 NULL
 - **将来删 raw 明细的前提**：① 先导出可恢复备份（归档表是日聚合，**合并不回原表**）；② `archive_days.purged=1` 打标，这些天的迟到数据改走**累加式 upsert**（否则整日重建会把历史抹成只剩那条迟到记录）；③ 补一张 `model_catalog(model, provider, first_seen, last_seen)` 小表 —— 归档表无维度，删 raw 后 Model Prices 的「全历史可发现、可补价」会退化成只剩窗口内；④ Records 页日期选择器已由 30 天窗口天然限制；⑤ 另做 `VACUUM INTO`（原地 VACUUM 会长时间锁库）
 - **调度**：`archive-scheduler.ts`，进程启动 30s 后跑一轮，之后每 `ARCHIVE_INTERVAL_MS`（默认 6h）一轮；`ARCHIVE_DISABLED=1` 关闭；admin `POST /api/admin/archive` 手动触发
 

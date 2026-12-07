@@ -110,8 +110,14 @@ function validateRecord(raw: unknown): IngestRecordPayload | null {
   const endpointKind =
     r.endpointKind === "embeddings" || r.endpointKind === "rerank" ? r.endpointKind : null;
 
-  const createdAt = r.createdAt;
-  if (typeof createdAt !== "string" || Number.isNaN(Date.parse(createdAt))) return null;
+  // createdAt 必须是可解析的时间，并且**归一化成 ISO Z** 再落库：
+  // 归档/聚合全部用字符串范围比较（`created_at >= ?`）与 `substr(created_at,1,10)` 归日，
+  // 一个非 ISO 形态（`2026/01/02 …`、带偏移、`Sat Mar 09 …`）会被静默错桶。
+  const createdAtRaw = r.createdAt;
+  if (typeof createdAtRaw !== "string" || Number.isNaN(Date.parse(createdAtRaw))) {
+    return null;
+  }
+  const createdAt = new Date(createdAtRaw).toISOString();
 
   return {
     sourceRecordId: r.sourceRecordId as number,

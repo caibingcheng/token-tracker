@@ -116,7 +116,9 @@ export default function ArchivePanel() {
   const draftNumber = Number(retentionDraft);
   const retentionChanged =
     status !== null && Number.isFinite(draftNumber) && draftNumber !== status.retentionDays;
-  const retentionValid = Number.isFinite(draftNumber) && draftNumber >= minDays;
+  const retentionValid =
+    Number.isInteger(draftNumber) && draftNumber >= minDays;
+  const busy = saving || running;
 
   return (
     <div className="space-y-6">
@@ -133,7 +135,10 @@ export default function ArchivePanel() {
 
         <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
           <Stat label="Cutoff day (exclusive)" value={status?.cutoffDay ?? "not archived yet"} mono />
-          <Stat label="Archived days" value={String(status?.archivedDays ?? 0)} />
+          <Stat
+            label="Archived days"
+            value={`${status?.archivedDays ?? 0} (${status?.archivedRequests ?? 0} requests)`}
+          />
           <Stat
             label="Archived range"
             value={
@@ -162,13 +167,14 @@ export default function ArchivePanel() {
               className="h-10 w-32 rounded border border-gray-300 px-2 text-sm tabular-nums md:h-8"
             />
             <span className="mt-1 block text-[11px] text-gray-400">
-              ≥ {minDays}: the hourly chart and latency stats read raw rows only
+              ≥ {minDays}, default {status?.defaultRetentionDays ?? 45}: the hourly chart and
+              latency stats read raw rows only
             </span>
           </label>
           <button
             type="button"
             onClick={saveRetention}
-            disabled={saving || !retentionChanged || !retentionValid}
+            disabled={busy || !retentionChanged || !retentionValid}
             className={pillAction.primary}
           >
             {saving ? "Saving…" : "Save"}
@@ -177,15 +183,17 @@ export default function ArchivePanel() {
           <button
             type="button"
             onClick={runNow}
-            disabled={running}
+            disabled={busy}
             className={pillAction.neutral}
           >
             {running ? "Archiving…" : "Run archive now"}
           </button>
         </div>
 
-        {error && <p className="mt-3 text-xs text-red-600">{error}</p>}
-        {notice && <p className="mt-3 text-xs text-green-700">{notice}</p>}
+        <div aria-live="polite">
+          {error && <p className="mt-3 text-xs text-red-600">{error}</p>}
+          {notice && <p className="mt-3 text-xs text-green-700">{notice}</p>}
+        </div>
       </section>
     </div>
   );

@@ -17,10 +17,11 @@
 ```bash
 npm run build
 node -e "const D=require('better-sqlite3');new D('data/token-tracker.db',{readonly:true}).backup('/tmp/perf.db')"
-npx tsx bench/tmp-scrub.mts /tmp/perf.db          # 见 bench/perf-http.mjs 头部注释
 API_CACHE_TTL_MS=0 SQLITE_DATABASE_PATH=/tmp/perf.db npx tsx bench/perf-compare.mts
 SQLITE_DATABASE_PATH=/tmp/perf.db node bench/perf-http.mjs
 ```
+
+两个脚本都会先把副本洗成可登录状态（`perf-http.mjs` 删登录 key/TOTP、`perf-compare.mts` 开头跑一轮归档并推进 cutoff），**只改副本，不动 `data/token-tracker.db`**（路径守卫见脚本头部）。
 
 ## 1. Dashboard
 
@@ -125,7 +126,7 @@ HTTP 层（Dashboard 打开时五个选项请求并发，但服务端串行执�
 | `GET /api/providers` | 182ms | 168ms | **3ms** |
 | `GET /api/models` | 304ms | 261ms | **2ms** |
 | `GET /api/devices` | — | 2ms | 2ms |
-| **五项合计** | **~680ms** | **672ms** | **13ms** |
+| **五项合计** | **≈1570ms** | **672ms** | **13ms** |
 
 要点：
 
@@ -156,7 +157,7 @@ HTTP 层（Dashboard 打开时五个选项请求并发，但服务端串行执�
 | `/api/keys` | 514ms | 126ms（首次）/ **3ms**（缓存） | 4× |
 | `/api/providers` | 182ms | 168ms（首次）/ **3ms**（缓存） | 1× / 60× |
 | `/api/models` | 304ms | 261ms（首次）/ **2ms**（缓存） | 1× / 150× |
-| 五个筛选项合计（Dashboard 开局） | ~680ms | 672ms（首次）/ **13ms**（缓存） | **50×** |
+| 五个筛选项合计（Dashboard 开局） | ≈1570ms | 672ms（首次）/ **13ms**（缓存） | 2.3× / **120×** |
 | `COUNT(*)`（Records 分页总数） | 24ms | 2ms | 10× |
 
 \* 旧构建未保留，按 SQL 层合计 + 序列化估算。

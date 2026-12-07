@@ -9,6 +9,7 @@
 // - 「改前」用同一份代码的等价 SQL 复现：已删除的全时段 Top Models 查询、无日期上界的聚合、
 //   以及用 `NOT INDEXED` 强制全表扫描来模拟「索引还没建」的旧行为
 import { initDatabase, getRawClient } from "@/lib/db";
+import path from "node:path";
 import { executeStatsQuery } from "@/lib/stats-query";
 import { queryLatencyStats } from "@/lib/latency-query";
 import { queryGlobalDaily, queryGlobalTotal, runArchivePass } from "@/lib/stats/archive";
@@ -16,7 +17,16 @@ import { loadHiddenProviderGroups } from "@/lib/provider-utils";
 import { loadModelAliases } from "@/lib/auth/settings";
 
 const dbPath = process.env.SQLITE_DATABASE_PATH ?? "";
-if (!dbPath || dbPath.includes("data/token-tracker.db")) {
+// 路径守卫：归一化（resolve + 小写）后同时比 basename 与相对片段，
+// 挡住 Windows 反斜杠与大小写变体（`data\\token-tracker.db`、`DATA/TOKEN-TRACKER.DB`）。
+function looksLikeProductionDb(input: string): boolean {
+  const normalized = path.resolve(input).toLowerCase().replace(/\\/g, "/");
+  return (
+    path.basename(normalized) === "token-tracker.db" ||
+    normalized.endsWith("/data/token-tracker.db")
+  );
+}
+if (!dbPath || looksLikeProductionDb(dbPath)) {
   console.error(
     "refusing to run: set SQLITE_DATABASE_PATH to a COPY of the database (this script writes archive tables)"
   );
@@ -41,6 +51,10 @@ const filters = {
 
 // 整表读一遍进 OS page cache：前后两套查询在同样的缓存状态下比较
 client.prepare("SELECT SUM(input_tokens) FROM token_records").get();
+
+// 先把归档区回填好（副本可能是未归档的旧快照；不清空归档会拿不到真实双源耗时）
+// 这一步同时把 cutoff 推到保留窗口边界，后面各节才能在稳态下测量。
+await runArchivePass();
 
 async function time(fn: () => Promise<unknown> | unknown): Promise<number> {
   const s = performance.now();
@@ -201,7 +215,7 @@ await pairSame("DISTINCT (model, provider)（/api/models）", () =>
 );
 
 // ---------------- 4. 归档任务 ----------------
-table("归档任务", "「改前」= 不存在这一步。");
+table("归档任务", "「改前」= 不存在这一步（开头的回填已把副本归档好，这里测的是稳态增量）。");
 await pair(
   "一轮增量归档（无新数据）",
   () => 0,

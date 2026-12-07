@@ -60,6 +60,10 @@ export function shiftDayKey(day: string, delta: number): string {
   return base.toISOString().slice(0, 10);
 }
 
+function minDayKey(a: string, b: string): string {
+  return a <= b ? a : b;
+}
+
 export function dayKeyToUtcStart(day: string): string {
   return `${day}T00:00:00.000Z`;
 }
@@ -135,12 +139,20 @@ function readArchivedDay(client: any, day: string): DayAggregate | null {
 function rebuildDay(client: any, day: string): boolean {
   const raw = aggregateRawDay(client, day);
   const existing = readArchivedDay(client, day);
+  const archivedRow = client
+    .prepare(`SELECT purged FROM archive_days WHERE utc_day = ?`)
+    .get(day) as { purged: number } | undefined;
 
-  // raw 已被清理（或这一天的数据全被删掉）时不能重建 —— 重建会把历史聚合抹成空。
-  // 保留现有归档行，并把它标记为 purged，后续迟到数据走累加而不是整日替换。
   if (raw.request_count === 0) {
-    if (existing) return true;
-    return false;
+    // purged=1：这一天 raw 已按策略清理过，归档行是唯一数据源，保留（迟到数据走累加）。
+    if (archivedRow?.purged === 1) return true;
+    // 其余情况：这一天现在已经没有 raw 数据（被删干净 / 从未有数据）→ 归档行必须跟着清掉。
+    // 否则删掉某天全部记录后，标脏重建会走这条分支把旧聚合留下，归档区永久多算。
+    if (existing) {
+      client.prepare(`DELETE FROM token_daily_total WHERE utc_day = ?`).run(day);
+      client.prepare(`DELETE FROM archive_days WHERE utc_day = ?`).run(day);
+    }
+    return true;
   }
 
   const tx = client.transaction(() => {
@@ -196,22 +208,6 @@ function rebuildDay(client: any, day: string): boolean {
   }
 }
 
-// 已归档的天是否连续：返回连续覆盖之后的第一天（exclusive）。
-function computeContiguousCutoff(client: any, limitDay: string): string | null {
-  const rows = client
-    .prepare(
-      `SELECT utc_day FROM archive_days WHERE utc_day < ? ORDER BY utc_day ASC`
-    )
-    .all(limitDay) as Array<{ utc_day: string }>;
-  if (rows.length === 0) return null;
-  let expected = rows[0].utc_day;
-  for (const row of rows) {
-    if (row.utc_day !== expected) break;
-    expected = shiftDayKey(expected, 1);
-  }
-  return expected;
-}
-
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
@@ -229,6 +225,8 @@ export function requestArchivePass(reason: string): void {
   if (now - lastRequestedAt < 60_000) return;
   lastRequestedAt = now;
   void runArchivePass().catch((error) => {
+    // 失败时清掉去抖时间窗，让下一批 ingest 能立即重试（否则要等到 6h 调度）
+    lastRequestedAt = 0;
     console.error(`[archive] pass requested by ${reason} failed:`, error);
   });
 }
@@ -268,7 +266,13 @@ export async function runArchivePass(now = new Date()): Promise<ArchivePassResul
       .run(cutoffDay);
     client.prepare(`DELETE FROM archive_days WHERE utc_day >= ?`).run(cutoffDay);
 
-    // 2. 候选天：id 水位之后插入、且落在 cutoff 之前的行所覆盖的天；外加显式标脏的天。
+    const previousCutoff = await getArchiveCutoffDay();
+
+    // 2. 候选天：
+    //    a) id 水位之后插入、且落在 cutoff 之前的行所覆盖的天（迟到/重推历史）
+    //    b) 显式标脏的天
+    //    c) **窗口出口带**：cutoff 前移时，刚退出保留窗口的那一天所有行的 id 都早于水位，
+    //       永远进不了 a) —— 不按时间带单独捞出来重建，就会每过一天漏掉一天的全时段统计。
     const lastSeenRaw = await getSetting(SETTING_LAST_SEEN_ID);
     const lastSeen = lastSeenRaw === null ? 0 : Number(lastSeenRaw) || 0;
     const maxIdRow = client
@@ -294,8 +298,24 @@ export async function runArchivePass(now = new Date()): Promise<ArchivePassResul
       for (const row of newOldDays) candidates.add(row.day);
     }
 
+    if (previousCutoff && previousCutoff < cutoffDay) {
+      const bandDays = client
+        .prepare(
+          `SELECT substr(created_at, 1, 10) AS day
+             FROM token_records
+            WHERE created_at >= ? AND created_at < ?
+            GROUP BY day`
+        )
+        .all(
+          dayKeyToUtcStart(previousCutoff),
+          dayKeyToUtcStart(cutoffDay)
+        ) as Array<{ day: string }>;
+      for (const row of bandDays) candidates.add(row.day);
+    }
+
     let rebuiltDays = 0;
     let failedDays = 0;
+    let firstFailedDay: string | null = null;
     for (const day of Array.from(candidates).sort()) {
       if (day >= cutoffDay) continue; // 保留窗口内不归档
       if (rebuildDay(client, day)) {
@@ -303,20 +323,20 @@ export async function runArchivePass(now = new Date()): Promise<ArchivePassResul
         client.prepare(`DELETE FROM archive_dirty WHERE utc_day = ?`).run(day);
       } else {
         failedDays += 1;
+        if (firstFailedDay === null || day < firstFailedDay) firstFailedDay = day;
       }
       await yieldToEventLoop();
     }
 
-    // 3. cutoff 推进：本轮没有失败的天就推到保留窗口边界（空天不需要归档行，它的值本来就是 0，
-    //    不构成“缺口”）；出现失败时回退到 archive_days 的连续边界，保证查询侧不会跳过
-    //    一天有数据但归档失败的天。
-    const contiguous =
-      failedDays === 0
+    // 3. cutoff 推进：全部成功 → 推到保留窗口边界；出现失败 → 退到最早失败的那一天
+    //    （它之前的天都已重建成功），保证查询侧不会把一个「有数据但没归档」的天算进归档区。
+    //    允许回退：迟到数据让某个更早的天失败时，把 cutoff 退回那天比默默少算安全。
+    const nextCutoff =
+      failedDays === 0 || firstFailedDay === null
         ? cutoffDay
-        : (computeContiguousCutoff(client, cutoffDay) ?? cutoffDay);
-    const previous = await getArchiveCutoffDay();
-    if (contiguous && contiguous !== previous) {
-      await setSetting(SETTING_CUTOFF, contiguous);
+        : minDayKey(previousCutoff ?? cutoffDay, firstFailedDay);
+    if (nextCutoff !== previousCutoff) {
+      await setSetting(SETTING_CUTOFF, nextCutoff);
     }
 
     // 4. id 水位：只推进到本轮开始时看到的 maxId（期间新写入的行留给下一轮）
@@ -327,7 +347,7 @@ export async function runArchivePass(now = new Date()): Promise<ArchivePassResul
     invalidateQueryCache();
     return {
       skipped: false,
-      cutoffDay: contiguous ?? previous,
+      cutoffDay: nextCutoff,
       rebuiltDays,
       failedDays,
       trimmedDays: trimmed.changes ?? 0,
@@ -473,6 +493,41 @@ export async function queryGlobalDaily(
   const rawStart = localDateKeyToUtcStartISO(startDayKey, timezoneOffsetMinutes);
 
   const rows = new Map<string, ArchiveDayRow>();
+
+  // 累加写入：归档段的键是 UTC 日、raw 段的键是本地日，两者在 UTC 以西时区
+  // （tzOffset > 0，例如美洲）会撞到同一个键 —— 此时必须相加，否则 raw 段的那几个小时
+  // 会把整天的归档行覆盖掉，热力图合计少整天数据。
+  const addRow = (
+    day: string,
+    values: {
+      totalInputCached: number;
+      totalInputUncached: number;
+      totalOutput: number;
+      totalCacheWrite: number;
+      count: number;
+    }
+  ) => {
+    const existing = rows.get(day);
+    if (existing) {
+      existing.totalInputCached += values.totalInputCached;
+      existing.totalInputUncached += values.totalInputUncached;
+      existing.totalInput =
+        existing.totalInputCached + existing.totalInputUncached;
+      existing.totalOutput += values.totalOutput;
+      existing.totalCacheWrite += values.totalCacheWrite;
+      existing.count += values.count;
+      return;
+    }
+    rows.set(day, {
+      group: day,
+      totalInput: values.totalInputCached + values.totalInputUncached,
+      totalInputCached: values.totalInputCached,
+      totalInputUncached: values.totalInputUncached,
+      totalOutput: values.totalOutput,
+      totalCacheWrite: values.totalCacheWrite,
+      count: values.count,
+    });
+  };
   const archived = client
     .prepare(
       `SELECT utc_day AS day,
@@ -492,9 +547,7 @@ export async function queryGlobalDaily(
     request_count: number;
   }>;
   for (const row of archived) {
-    rows.set(row.day, {
-      group: row.day,
-      totalInput: toNum(row.input) + toNum(row.cache_read),
+    addRow(row.day, {
       totalInputCached: toNum(row.cache_read),
       totalInputUncached: toNum(row.input),
       totalOutput: toNum(row.output),
@@ -532,9 +585,7 @@ export async function queryGlobalDaily(
     request_count: number;
   }>;
   for (const row of raw) {
-    rows.set(row.day, {
-      group: row.day,
-      totalInput: toNum(row.input) + toNum(row.cache_read),
+    addRow(row.day, {
       totalInputCached: toNum(row.cache_read),
       totalInputUncached: toNum(row.input),
       totalOutput: toNum(row.output),

@@ -98,8 +98,8 @@ export default function MobileSummary({
       <div className="grid grid-cols-2 gap-3">
         <StatTile label="Hit Rate Today" value={formatRatio(cacheHitRate)} />
         <StatTile label="Cost Today" value={formatCost(today?.totalCost ?? 0)} />
-        <StatTile label="Total Requests" value={formatNumber(stats?.count ?? 0, compact)} />
-        <StatTile label="Total Tokens" value={formatNumber(total, compact)} />
+        <StatTile label="Total Requests · all time" value={formatNumber(stats?.count ?? 0, compact)} />
+        <StatTile label="Total Tokens · all time" value={formatNumber(total, compact)} />
       </div>
 
       <section className="rounded-xl bg-white p-4 shadow-sm">
