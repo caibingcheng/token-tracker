@@ -32,6 +32,7 @@ export interface IngestRecordPayload {
   latencyMs: number | null;
   ttftMs: number | null;
   requestModel: string | null;
+  endpointKind: string | null; // 旧 B（无此字段）→ null 兼容
   userAgent: string | null;
   sessionId: string | null; // 旧 B（无此字段）→ null 兼容；新 B → 原值（截断 256）
   createdAt: string;
@@ -105,6 +106,10 @@ function validateRecord(raw: unknown): IngestRecordPayload | null {
     sessionId = trimmed === "" ? null : trimmed.slice(0, MAX_SESSION_ID_LENGTH);
   }
 
+  // endpointKind：旧 B 推送不含该字段（undefined）→ null；只接受两个已知取值
+  const endpointKind =
+    r.endpointKind === "embeddings" || r.endpointKind === "rerank" ? r.endpointKind : null;
+
   const createdAt = r.createdAt;
   if (typeof createdAt !== "string" || Number.isNaN(Date.parse(createdAt))) return null;
 
@@ -121,6 +126,7 @@ function validateRecord(raw: unknown): IngestRecordPayload | null {
     latencyMs: r.latencyMs === null ? null : (r.latencyMs as number),
     ttftMs: r.ttftMs === null ? null : (r.ttftMs as number),
     requestModel: r.requestModel === null ? null : (r.requestModel as string),
+    endpointKind,
     userAgent,
     sessionId,
     createdAt: createdAt as string,

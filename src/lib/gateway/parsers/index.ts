@@ -14,10 +14,18 @@ interface OpenAIUsage {
     cached_tokens?: number;
     cache_write_tokens?: number;
   };
+  total_tokens?: number;
 }
 
+// rerank 类端点（OpenRouter / SiliconFlow / DashScope / 旧版 vLLM）只回
+// usage.total_tokens，没有 prompt/completion 拆分。rerank 无生成侧消耗，
+// 全部计入 input，output 保持 0——不这么做会落一条 0 token 的成功记录
+// （parser 返回 hasUsage=true，proxy 的估算兜底不会触发）。
 function openAiInputTokens(usage: OpenAIUsage): number {
-  return Number(usage.input_tokens ?? usage.prompt_tokens) || 0;
+  const explicit = Number(usage.input_tokens ?? usage.prompt_tokens) || 0;
+  if (explicit > 0) return explicit;
+  if (openAiOutputTokens(usage) > 0) return 0;
+  return Number(usage.total_tokens) || 0;
 }
 
 function openAiOutputTokens(usage: OpenAIUsage): number {
@@ -34,13 +42,23 @@ function openAiCachedTokens(usage: OpenAIUsage): number {
 export function parseOpenAiNonStreaming(json: unknown): ParsedUsage | null {
   const usage = (json as Record<string, unknown>)?.usage as OpenAIUsage | undefined;
   if (!usage) return null;
-  return {
+  const parsed: ParsedUsage = {
     inputTokens: Math.max(0, openAiInputTokens(usage) - openAiCachedTokens(usage)),
     outputTokens: openAiOutputTokens(usage),
     cacheRead: openAiCachedTokens(usage),
     cacheWrite: Number(usage.input_tokens_details?.cache_write_tokens) || 0,
     hasUsage: true,
   };
+  // usage 对象存在但一个 token 字段都没有（Cohere 类只回 meta.billed_units / search_units）：
+  // 当作未解析到 usage 返回 null，交给 proxy 的估算兜底（estimate.ts）——否则会落一条
+  // hasUsage=true 的 0 token 「成功」记录，且因为 parsed 非空永远不会走到估算分支。
+  if (
+    parsed.inputTokens + parsed.outputTokens + parsed.cacheRead + parsed.cacheWrite ===
+    0
+  ) {
+    return null;
+  }
+  return parsed;
 }
 
 // 提取 usage：chat 流式为末尾 chunk 顶层 usage（依赖 stream_options.include_usage）；

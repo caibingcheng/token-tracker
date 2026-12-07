@@ -18,6 +18,7 @@ import { buildPlan, resolveBodyDirectives, resolvePlanMode } from "@/lib/gateway
 import type { BuildPlanInput, PlanMode } from "@/lib/gateway/plan";
 import { getMaxRequestBodyBytes, stripRawPassthroughPrefix } from "@/lib/gateway/proxy";
 import { detectRequestProtocol } from "@/lib/gateway/model-router";
+import { classifyEndpointKind } from "@/lib/gateway/endpoint-kind";
 import { applyHeaderTransforms } from "@/lib/gateway/header-transforms";
 import { sanitizePathSegments } from "@/lib/gateway/url-utils";
 import { LEASE_TTL_MS, sealLease } from "@/lib/gateway/lease";
@@ -267,6 +268,7 @@ export const POST = withDeviceAuth(async (request: NextRequest, device: DeviceCo
         userAgent: input.userAgent,
         sessionId: result.routeSessionId,
         recordSessionId: result.recordSessionId,
+        endpointKind: classifyEndpointKind(path),
         reservedTokens: result.quota.reservedTokens,
         reservedRpm: result.quota.reservedRpm,
         createdAt: new Date(now).toISOString(),

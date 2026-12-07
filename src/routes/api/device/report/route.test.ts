@@ -97,6 +97,7 @@ async function seedPlan(
     deviceId?: number;
     mode?: string;
     realModel?: string | null;
+    endpointKind?: string | null;
   } = {}
 ) {
   const planId = over.planId ?? `plan-${Math.random().toString(36).slice(2)}`;
@@ -120,6 +121,7 @@ async function seedPlan(
       userAgent: "agent/1.0",
       sessionId: "route-session",
       recordSessionId: "record-session",
+      endpointKind: over.endpointKind ?? null,
       reservedTokens: 100,
       reservedRpm: 1,
       createdAt: new Date().toISOString(),
@@ -213,8 +215,26 @@ describe("POST /api/device/report", () => {
     expect(plan?.status).toBe("ok");
   });
 
-  it("幂等：同一 plan 重复 report 只生效一次", async () => {
+  it("plan 行的 endpoint_kind 原值落 token_records（embeddings/rerank 无 output 语义）", async () => {
     const seeded = await seed();
+    const planId = await seedPlan(seeded, { endpointKind: "rerank" });
+    const res = await POST(
+      reportRequest(seeded.token, {
+        planId,
+        status: "ok",
+        winner: winner(seeded),
+        failures: [],
+        usage,
+      })
+    );
+    expect(res.status).toBe(200);
+
+    const rows = await withSkipCache(async () => db.select().from(tokenRecords));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.endpointKind).toBe("rerank");
+  });
+
+  it("幂等：同一 plan 重复 report 只生效一次", async () => {    const seeded = await seed();
     const planId = await seedPlan(seeded);
     const body = { planId, status: "ok", winner: winner(seeded), failures: [], usage };
     expect((await POST(reportRequest(seeded.token, body))).status).toBe(200);

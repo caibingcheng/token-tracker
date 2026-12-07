@@ -308,7 +308,8 @@ async function ensureClient() {
       created_at TEXT NOT NULL,
       expires_at INTEGER NOT NULL,
       reported_at TEXT,
-      status TEXT
+      status TEXT,
+      endpoint_kind TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_device_plans_expires ON device_plans(expires_at);
     CREATE INDEX IF NOT EXISTS idx_device_plans_vk ON device_plans(virtual_key_id, reported_at);
@@ -343,7 +344,12 @@ async function ensureClient() {
         { name: "session_id", definition: "session_id TEXT" },
         { name: "remote_instance_uid", definition: "remote_instance_uid TEXT" },
         { name: "device_id", definition: "device_id INTEGER" },
+        { name: "endpoint_kind", definition: "endpoint_kind TEXT" },
       ],
+    },
+    {
+      table: "device_plans",
+      columns: [{ name: "endpoint_kind", definition: "endpoint_kind TEXT" }],
     },
     {
       table: "virtual_keys",

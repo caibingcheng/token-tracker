@@ -48,6 +48,7 @@ export function toStoredRecord(
     userAgent: record.userAgent ?? null,
     sessionId: record.sessionId ?? null,
     requestModel: record.requestModel ?? null,
+    endpointKind: record.endpointKind ?? null,
     remoteInstanceUid: instanceUid,
     createdAt: record.createdAt,
   };

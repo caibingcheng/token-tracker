@@ -17,6 +17,8 @@ export interface Record {
   keyName: string;
   inputTokens: number;
   outputTokens: number;
+  // 'embeddings' | 'rerank' | null：这两类端点的 usage 结构上不含 output（不展示 Output）
+  endpointKind?: string | null;
   cacheRead: number;
   cacheWrite: number;
   requestModel?: string | null;
@@ -322,12 +324,18 @@ export default function RecordsTable({
   // Tokens 列：`in / out · xx% cached`（in = uncached + cache，口径对齐"Total Input 含 cache"），
   // 完整明细走 hover（同 LiteLLM / Langfuse 的单列 + 明细约定）
   const promptTotal = (record: Record) => record.inputTokens + record.cacheRead;
+  // 端点级属性（不是逐条看 outputTokens === 0）：embeddings / rerank 的 usage 不含 output
+  const hasOutput = (record: Record): boolean =>
+    record.endpointKind !== "embeddings" && record.endpointKind !== "rerank";
   const cacheRate = (record: Record): number | null => {
     const total = promptTotal(record);
     return total > 0 ? (record.cacheRead / total) * 100 : null;
   };
   const tokensText = (record: Record): string => {
-    const base = `${formatNumber(promptTotal(record), compact)} / ${formatNumber(record.outputTokens, compact)}`;
+    const input = formatNumber(promptTotal(record), compact);
+    const base = hasOutput(record)
+      ? `${input} / ${formatNumber(record.outputTokens, compact)}`
+      : input;
     const rate = cacheRate(record);
     return rate === null ? base : `${base} · ${Math.round(rate)}%`;
   };
@@ -338,8 +346,9 @@ export default function RecordsTable({
       `  uncached: ${formatFullNumber(record.inputTokens)}`,
       `  cached: ${formatFullNumber(record.cacheRead)}`,
       `Cache rate: ${rate === null ? "-" : `${rate.toFixed(1)}%`}`,
-      `Output: ${formatFullNumber(record.outputTokens)}`,
     ];
+    // embeddings / rerank 没有 output 侧，不列该行（不是 0，而是不存在）
+    if (hasOutput(record)) lines.push(`Output: ${formatFullNumber(record.outputTokens)}`);
     // cache write 只有 Anthropic 系 prompt caching 会产生，绝大多数行为 0，非零才展示
     if (record.cacheWrite > 0) {
       lines.push(`Cache write: ${formatFullNumber(record.cacheWrite)}`);
@@ -560,7 +569,9 @@ export default function RecordsTable({
                 if (record.cacheWrite > 0) {
                   details.push({ label: "Cache write", value: formatFullNumber(record.cacheWrite) });
                 }
-                details.push({ label: "Output", value: formatFullNumber(record.outputTokens) });
+                if (hasOutput(record)) {
+                  details.push({ label: "Output", value: formatFullNumber(record.outputTokens) });
+                }
               }
               if (show("ttft")) details.push({ label: "TTFT", value: latencyTitle(record.ttftMs) });
               if (show("latency")) details.push({ label: "Latency", value: latencyTitle(record.latencyMs) });
@@ -603,19 +614,23 @@ export default function RecordsTable({
                       </span>
                     )}
                     {show("tokens") && (
-                      <span className="mt-3 grid grid-cols-3 gap-2">
+                      <span
+                        className={`mt-3 grid gap-2 ${hasOutput(record) ? "grid-cols-3" : "grid-cols-2"}`}
+                      >
                         <span className="block">
                           <span className="block text-[11px] uppercase text-gray-400">In</span>
                           <span className="block text-sm font-semibold tabular-nums text-gray-900">
                             {formatNumber(promptTotal(record), compact)}
                           </span>
                         </span>
-                        <span className="block">
-                          <span className="block text-[11px] uppercase text-gray-400">Out</span>
-                          <span className="block text-sm font-semibold tabular-nums text-gray-900">
-                            {formatNumber(record.outputTokens, compact)}
+                        {hasOutput(record) && (
+                          <span className="block">
+                            <span className="block text-[11px] uppercase text-gray-400">Out</span>
+                            <span className="block text-sm font-semibold tabular-nums text-gray-900">
+                              {formatNumber(record.outputTokens, compact)}
+                            </span>
                           </span>
-                        </span>
+                        )}
                         <span className="block">
                           <span className="block text-[11px] uppercase text-gray-400">Cache</span>
                           <span className="block text-sm font-semibold tabular-nums text-gray-900">

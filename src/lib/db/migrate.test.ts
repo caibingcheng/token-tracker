@@ -30,7 +30,12 @@ const TABLES = [
       { name: "user_agent", definition: "user_agent TEXT" },
       { name: "session_id", definition: "session_id TEXT" },
       { name: "remote_instance_uid", definition: "remote_instance_uid TEXT" },
+      { name: "endpoint_kind", definition: "endpoint_kind TEXT" },
     ],
+  },
+  {
+    table: "device_plans",
+    columns: [{ name: "endpoint_kind", definition: "endpoint_kind TEXT" }],
   },
   {
     table: "virtual_keys",
@@ -92,6 +97,16 @@ beforeAll(() => {
       enabled INTEGER NOT NULL DEFAULT 1,
       created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
+    CREATE TABLE device_plans (
+      plan_id TEXT PRIMARY KEY,
+      device_id INTEGER NOT NULL,
+      virtual_key_id INTEGER,
+      hops_json TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      protocol TEXT NOT NULL,
+      reported_at TEXT,
+      status TEXT
+    );
   `);
 });
 
@@ -108,7 +123,7 @@ describe("migrateColumns", () => {
     migrateColumns(db, TABLES);
 
     expect(tableColumns("token_records")).toEqual(
-      expect.arrayContaining(["status", "latency_ms", "ttft_ms", "virtual_key_id", "user_agent", "session_id", "remote_instance_uid"])
+      expect.arrayContaining(["status", "latency_ms", "ttft_ms", "virtual_key_id", "user_agent", "session_id", "remote_instance_uid", "endpoint_kind"])
     );
     expect(tableColumns("virtual_keys")).toEqual(
       expect.arrayContaining([
@@ -123,6 +138,13 @@ describe("migrateColumns", () => {
     expect(tableColumns("upstreams")).toEqual(
       expect.arrayContaining(["balance", "balance_updated_at", "balance_fetch_mode", "classifier_models"])
     );
+  });
+
+  it("adds endpoint_kind to a legacy device_plans table (idempotent)", () => {
+    migrateColumns(db, TABLES);
+    expect(tableColumns("device_plans")).toContain("endpoint_kind");
+    migrateColumns(db, TABLES);
+    expect(tableColumns("device_plans").filter((c) => c === "endpoint_kind")).toHaveLength(1);
   });
 
   it("is idempotent on a fully migrated schema", () => {

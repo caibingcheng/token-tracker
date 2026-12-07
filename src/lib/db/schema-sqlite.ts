@@ -12,6 +12,8 @@ export const tokenRecords = sqliteTable("token_records", {
   status: text("status"),
   latencyMs: integer("latency_ms"),
   ttftMs: integer("ttft_ms"), // 流式首 token 延迟（首 chunk 到达 - 请求开始），非流式为 NULL
+  // 'embeddings' | 'rerank' | NULL：usage 结构上不含 output 的端点（path 派生，见 gateway/endpoint-kind.ts）
+  endpointKind: text("endpoint_kind"),
   virtualKeyId: integer("virtual_key_id"),
   userAgent: text("user_agent"),
   sessionId: text("session_id"), // 原生 session header 原值或网关指纹（截断 256；无法识别时 NULL；仅存储展示用，无索引）
@@ -298,6 +300,7 @@ export const devicePlans = sqliteTable("device_plans", {
   userAgent: text("user_agent"),
   sessionId: text("session_id"),
   recordSessionId: text("record_session_id"),
+  endpointKind: text("endpoint_kind"), // 与 token_records 同口径：'embeddings' | 'rerank' | NULL（plan 时按 path 定下）
   reservedTokens: integer("reserved_tokens").notNull().default(0),
   reservedRpm: integer("reserved_rpm").notNull().default(1),
   createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
