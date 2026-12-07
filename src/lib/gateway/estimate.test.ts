@@ -42,12 +42,21 @@ describe("estimateInputTokens", () => {
     expect(estimateInputTokens(null, "openai")).toBe(0);
     expect(estimateInputTokens("not-object", "openai")).toBe(0);
   });
+
+  it("rerank uses query + documents", () => {
+    const body = {
+      model: "cohere/rerank-v3.5",
+      query: "What is the capital of France?",
+      documents: ["Paris is the capital of France.", { text: "Berlin is in Germany." }],
+    };
+    expect(estimateInputTokens(body, "openai")).toBeGreaterThan(0);
+  });
 });
 
 describe("estimateInputTokensFromSpans（与解析路径平价）", () => {
   const spans = (body: unknown) => {
     const bytes = new TextEncoder().encode(JSON.stringify(body));
-    const scan = scanTopLevelObject(bytes, ["messages", "input", "contents"]);
+    const scan = scanTopLevelObject(bytes, ["messages", "input", "contents", "query", "documents"]);
     return { bytes, fields: scan.fields };
   };
 
@@ -90,6 +99,18 @@ describe("estimateInputTokensFromSpans（与解析路径平价）", () => {
     const { bytes, fields } = spans({ model: "x" });
     expect(estimateInputTokensFromSpans(bytes, fields, "openai")).toBe(0);
     expect(estimateInputTokensFromSpans(new Uint8Array(0), new Map(), "openai")).toBe(0);
+  });
+
+  it("rerank query + documents: identical to parsed estimate", () => {
+    const body = {
+      model: "cohere/rerank-v3.5",
+      query: "法国首都",
+      documents: ["Paris is the capital.", { text: "Berlin is in Germany." }],
+    };
+    const { bytes, fields } = spans(body);
+    expect(estimateInputTokensFromSpans(bytes, fields, "openai")).toBe(
+      estimateInputTokens(body, "openai")
+    );
   });
 
   it("counts CJK utf-8 sequences as single tokens", () => {

@@ -24,7 +24,16 @@ import { stripRawPassthroughPrefix } from "@/lib/gateway/url-utils";
 import { virtualKeyFingerprint } from "@/lib/gateway/vk-fingerprint";
 
 const FULL_PARSE_LIMIT_BYTES = 1024 * 1024;
-const SCANNED_BODY_KEYS = ["model", "stream", "stream_options", "messages", "input", "contents"];
+const SCANNED_BODY_KEYS = [
+  "model",
+  "stream",
+  "stream_options",
+  "messages",
+  "input",
+  "contents",
+  "query",
+  "documents",
+];
 const SESSION_ID_HEADERS = [
   "x-claude-code-session-id",
   "x-opencode-session",

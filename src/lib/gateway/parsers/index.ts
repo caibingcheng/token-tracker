@@ -14,10 +14,18 @@ interface OpenAIUsage {
     cached_tokens?: number;
     cache_write_tokens?: number;
   };
+  total_tokens?: number;
 }
 
+// rerank 类端点（OpenRouter / SiliconFlow / DashScope / 旧版 vLLM）只回
+// usage.total_tokens，没有 prompt/completion 拆分。rerank 无生成侧消耗，
+// 全部计入 input，output 保持 0——不这么做会落一条 0 token 的成功记录
+// （parser 返回 hasUsage=true，proxy 的估算兜底不会触发）。
 function openAiInputTokens(usage: OpenAIUsage): number {
-  return Number(usage.input_tokens ?? usage.prompt_tokens) || 0;
+  const explicit = Number(usage.input_tokens ?? usage.prompt_tokens) || 0;
+  if (explicit > 0) return explicit;
+  if (openAiOutputTokens(usage) > 0) return 0;
+  return Number(usage.total_tokens) || 0;
 }
 
 function openAiOutputTokens(usage: OpenAIUsage): number {

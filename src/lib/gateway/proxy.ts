@@ -53,7 +53,16 @@ const MAX_NON_STREAMING_RESPONSE_BYTES = 50 * 1024 * 1024;
 // 不物化消息树——大图 base64 请求的 V8 堆峰值（~42MB/路）与 128MB 堆顶 OOM 风险由此消除
 const FULL_PARSE_LIMIT_BYTES = 1024 * 1024;
 // scan 路径物化的顶层键：路由 model、流式标志与 stream_options 注入、会话指纹、估算容器
-const SCANNED_BODY_KEYS = ["model", "stream", "stream_options", "messages", "input", "contents"];
+const SCANNED_BODY_KEYS = [
+  "model",
+  "stream",
+  "stream_options",
+  "messages",
+  "input",
+  "contents",
+  "query",
+  "documents",
+];
 
 function readScannedStreamFlag(bytes: Uint8Array, scan: ScanResult): unknown {
   const span = scan.fields.get("stream");

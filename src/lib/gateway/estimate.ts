@@ -35,8 +35,14 @@ export function estimateInputTokens(bodyJson: unknown, protocol: Protocol): numb
   const body = bodyJson as Record<string, unknown>;
   if (protocol === "gemini") return estimateContainer(body.contents);
   if (protocol === "anthropic") return estimateContainer(body.messages);
-  // OpenAI：chat 用 messages，responses API 用 input（string 或 item 数组）
-  return estimateContainer(body.messages) + estimateContainer(body.input);
+  // OpenAI：chat 用 messages，responses API 用 input（string 或 item 数组），
+  // rerank 用 query + documents（无 usage 时靠这两个容器兜底估算）
+  return (
+    estimateContainer(body.messages) +
+    estimateContainer(body.input) +
+    estimateContainer(body.query) +
+    estimateContainer(body.documents)
+  );
 }
 
 function estimateContainer(value: unknown): number {
@@ -75,7 +81,7 @@ export function estimateInputTokensFromSpans(
       ? ["contents"]
       : protocol === "anthropic"
         ? ["messages"]
-        : ["messages", "input"];
+        : ["messages", "input", "query", "documents"];
   let total = 0;
   for (const key of keys) {
     const span = fields.get(key);

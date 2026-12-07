@@ -37,6 +37,31 @@ describe("OpenAI parser", () => {
     expect(parseOpenAiNonStreaming({ choices: [] })).toBeNull();
   });
 
+  it("rerank: total_tokens only 全记 input，output 为 0", () => {
+    // OpenRouter / SiliconFlow / DashScope / 旧版 vLLM 的 rerank 响应形状
+    const result = parseOpenAiNonStreaming({ usage: { search_units: 1, total_tokens: 150 } });
+    expect(result).toEqual({
+      inputTokens: 150,
+      outputTokens: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      hasUsage: true,
+    });
+  });
+
+  it("prompt/completion 存在时不回退 total_tokens", () => {
+    const result = parseOpenAiNonStreaming({
+      usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 },
+    });
+    expect(result).toEqual({
+      inputTokens: 20,
+      outputTokens: 5,
+      cacheRead: 0,
+      cacheWrite: 0,
+      hasUsage: true,
+    });
+  });
+
   it("parses streaming usage from trailing chunk", () => {
     const sse = [
       'data: {"id":"1","choices":[{"delta":{"content":"hi"}}]}',
