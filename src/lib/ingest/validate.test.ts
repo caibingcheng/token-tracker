@@ -162,6 +162,33 @@ describe("validateIngestPayload", () => {
     }
   });
 
+  it("endpointKind: 合法值透传，非法值/缺字段（旧 B）落 null", () => {
+    const result = validateIngestPayload({
+      instanceUid: VALID_UID,
+      instance: "ok",
+      epoch: "e",
+      records: [
+        validRecord({ sourceRecordId: 1, endpointKind: "rerank" }),
+        validRecord({ sourceRecordId: 2, endpointKind: "embeddings" }),
+        validRecord({ sourceRecordId: 3 }), // 旧 B：字段缺失
+        validRecord({ sourceRecordId: 4, endpointKind: null }),
+        validRecord({ sourceRecordId: 5, endpointKind: "chat" }), // 未知取值
+        validRecord({ sourceRecordId: 6, endpointKind: 123 }),
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.payload.records.map((r) => r.endpointKind)).toEqual([
+        "rerank",
+        "embeddings",
+        null,
+        null,
+        null,
+        null,
+      ]);
+    }
+  });
+
   it("skips records whose sessionId is not a string (partial accept)", () => {
     const result = validateIngestPayload({
       instanceUid: VALID_UID,

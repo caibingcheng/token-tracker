@@ -242,6 +242,7 @@ describe("POST /api/device/plan", () => {
       protocol: "openai",
       requestModel: "gpt-a",
       userAgent: "agent/1.0",
+      endpointKind: null, // /v1/chat/completions：有 output 语义
       reservedTokens: 1234,
       reservedRpm: 1,
       status: null,
@@ -250,6 +251,29 @@ describe("POST /api/device/plan", () => {
       { hopIndex: 0, upstreamId: seeded.upstreamId, keyId: seeded.keyId, realModel: "gpt-a" },
     ]);
     expect(row!.recordSessionId).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("endpoint_kind 按 path 派生：embeddings / rerank 落库，其余 NULL", async () => {
+    const seeded = await seed({ maxTpm: 1_000_000 });
+    const cases: Array<[string, string | null]> = [
+      ["/v1/rerank", "rerank"],
+      ["/v2/rerank", "rerank"],
+      ["/v1/embeddings", "embeddings"],
+      ["/v1/chat/completions", null],
+    ];
+    for (const [path, expected] of cases) {
+      const res = await POST(planRequest(seeded.token, chatPlan({ path })));
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as any;
+      const row = await withSkipCache(async () => {
+        const rows = await db
+          .select()
+          .from(devicePlansTable)
+          .where(eq(devicePlansTable.planId, body.planId));
+        return rows[0];
+      });
+      expect(row?.endpointKind ?? null).toBe(expected);
+    }
   });
 
   it("relay 上送 sessionFingerprint → 直接用作 route/record session（不再收明文素材）", async () => {

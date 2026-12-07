@@ -32,8 +32,30 @@ describe("estimateInputTokens", () => {
     expect(estimateInputTokens(body, "openai")).toBeGreaterThan(0);
   });
 
+  it("gemini embedContent 的单数 content（无 usageMetadata）估得出值", () => {
+    const body = { model: "text-embedding-004", content: { parts: [{ text: "hello world" }] } };
+    expect(estimateInputTokens(body, "gemini")).toBeGreaterThan(0);
+  });
+
+  it("gemini contents 与 content 共存时求和", () => {
+    const contentsOnly = { contents: [{ parts: [{ text: "abcd" }] }] };
+    const both = { ...contentsOnly, content: { parts: [{ text: "abcd" }] } };
+    expect(estimateInputTokens(both, "gemini")).toBeGreaterThan(
+      estimateInputTokens(contentsOnly, "gemini")
+    );
+  });
+
   it("gemini contents are used for gemini protocol", () => {
     const body = { contents: [{ role: "user", parts: [{ text: "hello world" }] }] };
+    expect(estimateInputTokens(body, "gemini")).toBeGreaterThan(0);
+  });
+
+  it("gemini batchEmbedContents 的 requests[] 估得出值", () => {
+    const body = {
+      requests: [
+        { model: "models/text-embedding-004", content: { parts: [{ text: "hello world" }] } },
+      ],
+    };
     expect(estimateInputTokens(body, "gemini")).toBeGreaterThan(0);
   });
 
@@ -56,7 +78,15 @@ describe("estimateInputTokens", () => {
 describe("estimateInputTokensFromSpans（与解析路径平价）", () => {
   const spans = (body: unknown) => {
     const bytes = new TextEncoder().encode(JSON.stringify(body));
-    const scan = scanTopLevelObject(bytes, ["messages", "input", "contents", "query", "documents"]);
+    const scan = scanTopLevelObject(bytes, [
+      "messages",
+      "input",
+      "contents",
+      "query",
+      "documents",
+      "content",
+      "requests",
+    ]);
     return { bytes, fields: scan.fields };
   };
 
@@ -110,6 +140,26 @@ describe("estimateInputTokensFromSpans（与解析路径平价）", () => {
     const { bytes, fields } = spans(body);
     expect(estimateInputTokensFromSpans(bytes, fields, "openai")).toBe(
       estimateInputTokens(body, "openai")
+    );
+  });
+
+  it("gemini embedContent single content: identical to parsed estimate", () => {
+    const body = { model: "text-embedding-004", content: { parts: [{ text: "你好 hello" }] } };
+    const { bytes, fields } = spans(body);
+    expect(estimateInputTokensFromSpans(bytes, fields, "gemini")).toBe(
+      estimateInputTokens(body, "gemini")
+    );
+  });
+
+  it("gemini batchEmbedContents requests: identical to parsed estimate", () => {
+    const body = {
+      requests: [
+        { model: "models/text-embedding-004", content: { parts: [{ text: "你好 hello" }] } },
+      ],
+    };
+    const { bytes, fields } = spans(body);
+    expect(estimateInputTokensFromSpans(bytes, fields, "gemini")).toBe(
+      estimateInputTokens(body, "gemini")
     );
   });
 

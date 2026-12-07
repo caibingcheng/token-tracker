@@ -159,6 +159,7 @@ export const POST = withDeviceAuth(async (request: NextRequest, device: DeviceCo
           userAgent: plan.userAgent ?? null,
           sessionId: plan.recordSessionId ?? null,
           requestModel: plan.requestModel ?? null,
+          endpointKind: plan.endpointKind ?? null,
           deviceId: device.id,
         });
       });

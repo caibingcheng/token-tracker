@@ -24,6 +24,7 @@ import {
 import { StreamUsageExtractor } from "./parsers/stream-usage";
 import type { ParsedUsage } from "./parsers/types";
 import { estimateInputTokens, estimateInputTokensFromSpans, estimateOutputTokens } from "./estimate";
+import { classifyEndpointKind } from "./endpoint-kind";
 import { checkQuota, hasQuotaLimits } from "./quota";
 import type { QuotaUsage } from "./quota";
 import { reserveInflight, getInflight } from "./quota-inflight";
@@ -62,6 +63,8 @@ const SCANNED_BODY_KEYS = [
   "contents",
   "query",
   "documents",
+  "content",
+  "requests",
 ];
 
 function readScannedStreamFlag(bytes: Uint8Array, scan: ScanResult): unknown {
@@ -157,6 +160,8 @@ export interface RecordUsageMeta {
   userAgent?: string | null;
   sessionId?: string | null; // 客户端原生 session ID 优先，否则为网关指纹；无法识别会话时 NULL
   requestModel?: string | null; // 客户端原始请求名（虚拟名路由场景可追溯）
+  // 'embeddings' | 'rerank' | null：usage 结构上不含 output 的端点（按 path 派生，展示层据此隐藏 Output）
+  endpointKind?: string | null;
 }
 
 // 命名路由配置（named_routes 表行）：自带目标池与可选分类器，命中后目标池整体构成 failover 链
@@ -345,6 +350,8 @@ async function handleProxyRequestInner(
   if (path === null) {
     return proxyError(400, "Invalid request path", "invalid_request_error");
   }
+  // 端点类型（embeddings / rerank）：usage 里结构上没有 output，写库供展示层决定是否展示
+  const endpointKind = classifyEndpointKind(path);
   const token = extractVirtualKeyToken(request.headers);
 
   const rawUA = request.headers.get("user-agent");
@@ -1159,6 +1166,7 @@ async function handleProxyRequestInner(
         userAgent,
         sessionId: recordSessionId,
         requestModel: model,
+        endpointKind,
       };
       return passthroughResponse(fallbackBusinessResponse, {
         meta,
@@ -1241,6 +1249,7 @@ async function handleProxyRequestInner(
     userAgent,
     sessionId: recordSessionId,
     requestModel: model,
+    endpointKind,
   };
 
       return passthroughResponse(lastResponse, {

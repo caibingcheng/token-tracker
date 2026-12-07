@@ -27,13 +27,20 @@ function collectText(value: unknown, parts: string[]): void {
   }
 }
 
-// 从请求 body 估算 input tokens：OpenAI chat 取 messages、responses 取 input，
-// Anthropic 取 messages，Gemini 取 contents。
+// 从请求 body 估算 input tokens：OpenAI chat 取 messages、responses 取 input、
+// rerank 取 query + documents，Anthropic 取 messages，Gemini 取 contents
+// （embedContent 是单数 content，batchEmbedContents 是 requests[]，两者均无 usageMetadata）。
 // 直接对消息数组 JSON 估算（结构开销 ~10%，与 tool_calls 等真实占用同量级）。
 export function estimateInputTokens(bodyJson: unknown, protocol: Protocol): number {
   if (typeof bodyJson !== "object" || bodyJson === null || Array.isArray(bodyJson)) return 0;
   const body = bodyJson as Record<string, unknown>;
-  if (protocol === "gemini") return estimateContainer(body.contents);
+  if (protocol === "gemini") {
+    return (
+      estimateContainer(body.contents) +
+      estimateContainer(body.content) +
+      estimateContainer(body.requests)
+    );
+  }
   if (protocol === "anthropic") return estimateContainer(body.messages);
   // OpenAI：chat 用 messages，responses API 用 input（string 或 item 数组），
   // rerank 用 query + documents（无 usage 时靠这两个容器兜底估算）
@@ -47,8 +54,10 @@ export function estimateInputTokens(bodyJson: unknown, protocol: Protocol): numb
 
 function estimateContainer(value: unknown): number {
   if (typeof value === "string") return estimateTokens(value);
-  if (!Array.isArray(value) || value.length === 0) return 0;
-  return estimateTokens(JSON.stringify(value));
+  if (Array.isArray(value)) return value.length === 0 ? 0 : estimateTokens(JSON.stringify(value));
+  // 对象容器：Gemini embedContent 的 content 是对象（{parts:[...]}），不是数组
+  if (typeof value === "object" && value !== null) return estimateTokens(JSON.stringify(value));
+  return 0;
 }
 
 // 按 UTF-8 字节区间估算 token（与 estimateTokens 同口径：>127 码点 1 字 1 token，
@@ -78,7 +87,7 @@ export function estimateInputTokensFromSpans(
 ): number {
   const keys =
     protocol === "gemini"
-      ? ["contents"]
+      ? ["contents", "content", "requests"]
       : protocol === "anthropic"
         ? ["messages"]
         : ["messages", "input", "query", "documents"];
@@ -91,14 +100,14 @@ export function estimateInputTokensFromSpans(
   return total;
 }
 
-// 镜像 estimateContainer：字符串只计内层（不去引号会多算），数组计整个区间
-//（结构字符与 stringify 口径同量级），其余类型（数字/布尔/对象）计 0。
+// 镜像 estimateContainer：字符串只计内层（不去引号会多算），数组/对象计整个区间
+//（结构字符与 stringify 口径同量级），其余类型（数字/布尔）计 0。
 function estimateContainerSpan(bytes: Uint8Array, span: ValueSpan): number {
   const i = firstNonWs(bytes, span);
   if (i < 0) return 0;
   const b = bytes[i];
   if (b === 34 /* " */ && span.end - 1 > i) return estimateUtf8(bytes, i + 1, span.end - 1);
-  if (b === 91 /* [ */) return estimateUtf8(bytes, span.start, span.end);
+  if (b === 91 /* [ */ || b === 123 /* { */) return estimateUtf8(bytes, span.start, span.end);
   return 0;
 }
 

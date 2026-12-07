@@ -33,6 +33,8 @@ const SCANNED_BODY_KEYS = [
   "contents",
   "query",
   "documents",
+  "content",
+  "requests",
 ];
 const SESSION_ID_HEADERS = [
   "x-claude-code-session-id",

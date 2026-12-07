@@ -413,6 +413,7 @@ export function createProxyDeps(): ProxyDeps {
           status: usage.status ?? null,
           latencyMs: usage.latencyMs ?? null,
           ttftMs: usage.ttftMs ?? null,
+          endpointKind: usage.endpointKind ?? null,
           virtualKeyId: usage.virtualKeyId ?? null,
           userAgent: usage.userAgent ?? null,
           sessionId: usage.sessionId ?? null,
