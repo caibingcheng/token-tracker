@@ -37,6 +37,11 @@ describe("OpenAI parser", () => {
     expect(parseOpenAiNonStreaming({ choices: [] })).toBeNull();
   });
 
+  it("usage 无任何 token 字段（Cohere billed_units）→ null，交给估算兑底", () => {
+    expect(parseOpenAiNonStreaming({ usage: { billed_units: { search_units: 1 } } })).toBeNull();
+    expect(parseOpenAiNonStreaming({ usage: { prompt_tokens: 0, completion_tokens: 0 } })).toBeNull();
+  });
+
   it("rerank: total_tokens only 全记 input，output 为 0", () => {
     // OpenRouter / SiliconFlow / DashScope / 旧版 vLLM 的 rerank 响应形状
     const result = parseOpenAiNonStreaming({ usage: { search_units: 1, total_tokens: 150 } });

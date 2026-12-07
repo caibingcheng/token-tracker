@@ -42,13 +42,23 @@ function openAiCachedTokens(usage: OpenAIUsage): number {
 export function parseOpenAiNonStreaming(json: unknown): ParsedUsage | null {
   const usage = (json as Record<string, unknown>)?.usage as OpenAIUsage | undefined;
   if (!usage) return null;
-  return {
+  const parsed: ParsedUsage = {
     inputTokens: Math.max(0, openAiInputTokens(usage) - openAiCachedTokens(usage)),
     outputTokens: openAiOutputTokens(usage),
     cacheRead: openAiCachedTokens(usage),
     cacheWrite: Number(usage.input_tokens_details?.cache_write_tokens) || 0,
     hasUsage: true,
   };
+  // usage 对象存在但一个 token 字段都没有（Cohere 类只回 meta.billed_units / search_units）：
+  // 当作未解析到 usage 返回 null，交给 proxy 的估算兜底（estimate.ts）——否则会落一条
+  // hasUsage=true 的 0 token 「成功」记录，且因为 parsed 非空永远不会走到估算分支。
+  if (
+    parsed.inputTokens + parsed.outputTokens + parsed.cacheRead + parsed.cacheWrite ===
+    0
+  ) {
+    return null;
+  }
+  return parsed;
 }
 
 // 提取 usage：chat 流式为末尾 chunk 顶层 usage（依赖 stream_options.include_usage）；

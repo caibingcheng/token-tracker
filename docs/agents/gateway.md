@@ -70,6 +70,7 @@
 | cache_write | 0 | `cache_creation_input_tokens` | 0 |
 
 > **统一口径**：写库字段 `input_tokens` **不含 cache_read**；`cache_read` 单独存储。OpenAI/Gemini 的原生 input 字段含 cache，parser 内部会减去 cache 部分后再写入。Anthropic 的 `input_tokens` 原生已不含 cache，无需减法。
+> **全 0 视为未解析**（非流式 OpenAI 形状，`parseOpenAiNonStreaming`）：`usage` 对象存在但 input/output/cache_read/cache_write 四个字段全为 0 时返回 `null`，交给估算兜底记 `status='estimated'`。Cohere 类 rerank 只回 `billed_units` / `search_units`，无此规则会落一条 `hasUsage=true` 的 0 token「成功」记录且永不触发估算；流式（`StreamUsageExtractor`）不套用此规则。
 > 展示层 Total Input = `SUM(input_tokens) + SUM(cache_read)`（含 cache），Uncached = `SUM(input_tokens)`，仅单请求（逐条记录）展示区分 uncached / cached。
 
 ## 加密（`src/lib/gateway/crypto.ts`）
