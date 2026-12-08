@@ -157,7 +157,7 @@ export default function UpstreamModelsManager({
               <li>
                 Its <strong>{upstream.enabledModels.length}</strong> current model config
                 {upstream.enabledModels.length === 1 ? "" : "s"} will be cleared — requests routed
-                to this upstream will fail until models are added back.
+                to this provider will fail until models are added back.
               </li>
               <li>
                 Keys and other settings are kept; wildcard patterns (e.g. <code>gpt-*</code>) are
@@ -243,7 +243,7 @@ export default function UpstreamModelsManager({
           <h3 className="font-semibold">
             Models for {upstream.name}
             <span className="ml-2 text-xs font-normal text-gray-400">
-              {data?.available.length ?? 0} available upstream · {selected.size} selected
+              {data?.available.length ?? 0} available on provider · {selected.size} selected
             </span>
           </h3>
           <button
@@ -266,7 +266,7 @@ export default function UpstreamModelsManager({
             <div className="py-10 text-center text-gray-400">Fetching models...</div>
           ) : !hasModels ? (
             <div className="py-10 text-center text-gray-400">
-              No models found. Pull models from upstream or add them manually in the upstream form.
+              No models found. Pull models from the provider or add them manually in the provider form.
             </div>
           ) : (
             <div>
@@ -343,7 +343,7 @@ export default function UpstreamModelsManager({
                 <div className="mt-5 border-t border-gray-200 pt-3">
                   <div className="flex items-center justify-between gap-2">
                     <h4 className="text-xs font-medium text-gray-500">
-                      Removed from upstream ({missingModels.length})
+                      Removed from provider ({missingModels.length})
                     </h4>
                     <label className="flex cursor-pointer items-center gap-1.5 text-xs text-gray-500 hover:text-gray-700">
                       <input
@@ -358,14 +358,14 @@ export default function UpstreamModelsManager({
                     </label>
                   </div>
                   <p className="mb-2 mt-1 text-xs text-gray-400">
-                    These previously enabled models were not returned by the upstream list. Keep
+                    These previously enabled models were not returned by the provider list. Keep
                     them selected to retain, or clear the section to drop them.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
                     {visibleMissing.map((model) => (
                       <label
                         key={model}
-                        title="No longer available on this upstream"
+                        title="No longer available on this provider"
                         className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-gray-50"
                       >
                         <input
@@ -393,7 +393,7 @@ export default function UpstreamModelsManager({
               {wildcardRules.length > 0 && (
                 <p className="mt-4 border-t border-gray-200 pt-3 text-xs text-gray-400">
                   Kept wildcard rules: <code className="text-gray-500">{wildcardRules.join(", ")}</code>{" "}
-                  — the upstream list only returns concrete model names; wildcard patterns are always
+                  — the provider list only returns concrete model names; wildcard patterns are always
                   preserved when saving.
                 </p>
               )}
@@ -408,7 +408,7 @@ export default function UpstreamModelsManager({
             disabled={loading}
             className="inline-flex min-h-[40px] items-center text-sm text-gray-500 hover:text-blue-600 disabled:opacity-50 md:min-h-0"
           >
-            {loading ? "Fetching..." : "↻ Pull from upstream"}
+            {loading ? "Fetching..." : "↻ Pull from provider"}
           </button>
           <div className="flex gap-2">
             <button

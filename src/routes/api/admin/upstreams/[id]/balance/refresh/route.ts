@@ -21,7 +21,7 @@ export const POST = withAuth(async (request: NextRequest, ctx: any) => {
       await db.select().from(upstreamsTable).where(eq(upstreamsTable.id, id))
     )[0];
     if (!upstream) {
-      return NextResponse.json({ success: false, error: "Upstream not found" }, { status: 404 });
+      return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
     }
 
     const mode = normalizeBalanceFetchMode(upstream.balanceFetchMode);
@@ -29,13 +29,13 @@ export const POST = withAuth(async (request: NextRequest, ctx: any) => {
     const provider = resolveBalanceMode(upstream.baseUrl, mode, upstream.name);
     if (mode === "none") {
       return NextResponse.json(
-        { success: false, error: "Balance auto-fetch is disabled for this upstream" },
+        { success: false, error: "Balance auto-fetch is disabled for this provider" },
         { status: 400 }
       );
     }
     if (!provider) {
       return NextResponse.json(
-        { success: false, error: "Balance auto-fetch is not supported for this upstream" },
+        { success: false, error: "Balance auto-fetch is not supported for this provider" },
         { status: 400 }
       );
     }
@@ -58,7 +58,7 @@ export const POST = withAuth(async (request: NextRequest, ctx: any) => {
     }
     if (!plainKey) {
       return NextResponse.json(
-        { success: false, error: "No enabled API key available for this upstream" },
+        { success: false, error: "No enabled API key available for this provider" },
         { status: 400 }
       );
     }

@@ -6,6 +6,7 @@ import {
   type StatItemWithGroup,
   type TotalStatItem,
 } from "@/lib/stats-query";
+import { queryGlobalTotal } from "@/lib/stats/archive";
 import { localDateKeyFromUtcDate } from "@/lib/timezone-utils";
 import { toNum } from "@/lib/number-utils";
 
@@ -93,12 +94,8 @@ async function buildSnapshot(tzOffsetMinutes: number): Promise<CliSnapshot> {
   await initDatabase();
 
   const [total, daily] = await Promise.all([
-    executeStatsQuery({
-      groupBy: "none",
-      range: "all",
-      provider: "all",
-      agentUaFilter: null,
-    }),
+    // 全时段总量：归档区 + raw 窗口双源，与 /api/dashboard 的 total 同源同口径
+    queryGlobalTotal(),
     // 与 /api/dashboard 的 today 同源：2d 窗口 + 同一个 tzOffset 日界分组
     executeStatsQuery({
       groupBy: "date",
@@ -115,7 +112,7 @@ async function buildSnapshot(tzOffsetMinutes: number): Promise<CliSnapshot> {
 
   return {
     generatedAt: new Date().toISOString(),
-    summary: usageBlock((total as TotalStatItem[])[0]),
+    summary: usageBlock(total),
     today: {
       date: todayKey,
       ...usageBlock(dailyRows.find((row) => row.group === todayKey)),

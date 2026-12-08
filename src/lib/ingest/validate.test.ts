@@ -30,6 +30,30 @@ function validRecord(overrides: Record<string, unknown> = {}) {
 
 const VALID_UID = "u-0123456789abcdef0123456789abcdef";
 
+describe("createdAt 归一化", () => {
+  const base = { instanceUid: VALID_UID, instance: "ok", epoch: "e" };
+
+  it("非 ISO 但可解析的时间会被归一化成 ISO Z（归档按字符串区间比较/归日）", () => {
+    const result = validateIngestPayload({
+      ...base,
+      records: [
+        validRecord({ sourceRecordId: 1, createdAt: "2026/01/02 03:04:05" }),
+        validRecord({ sourceRecordId: 2, createdAt: "2026-01-02T11:04:05+08:00" }),
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      const [a, b] = result.payload.records;
+      const isoRe = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+      expect(a.createdAt).toMatch(isoRe);
+      expect(b.createdAt).toMatch(isoRe);
+      // 带偏移的必须指向同一瞬时；斜杠形式按服务端本地时区解释，只校验「同一瞬时」
+      expect(b.createdAt).toBe("2026-01-02T03:04:05.000Z");
+      expect(Date.parse(a.createdAt)).toBe(Date.parse("2026/01/02 03:04:05"));
+    }
+  });
+});
+
 describe("isValidInstanceName", () => {
   it("accepts [a-z0-9-]{1,32}", () => {
     expect(isValidInstanceName("bing-mbp")).toBe(true);
@@ -159,6 +183,33 @@ describe("validateIngestPayload", () => {
         "s".repeat(256),
       ]);
       expect(result.payload.records[5]!.sessionId).toHaveLength(MAX_SESSION_ID_LENGTH);
+    }
+  });
+
+  it("endpointKind: 合法值透传，非法值/缺字段（旧 B）落 null", () => {
+    const result = validateIngestPayload({
+      instanceUid: VALID_UID,
+      instance: "ok",
+      epoch: "e",
+      records: [
+        validRecord({ sourceRecordId: 1, endpointKind: "rerank" }),
+        validRecord({ sourceRecordId: 2, endpointKind: "embeddings" }),
+        validRecord({ sourceRecordId: 3 }), // 旧 B：字段缺失
+        validRecord({ sourceRecordId: 4, endpointKind: null }),
+        validRecord({ sourceRecordId: 5, endpointKind: "chat" }), // 未知取值
+        validRecord({ sourceRecordId: 6, endpointKind: 123 }),
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.payload.records.map((r) => r.endpointKind)).toEqual([
+        "rerank",
+        "embeddings",
+        null,
+        null,
+        null,
+        null,
+      ]);
     }
   });
 

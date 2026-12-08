@@ -12,6 +12,7 @@ import { registerNode } from "@/instrumentation.node";
 import { compressResponse } from "./compress";
 import { registerRoutes } from "./routes.generated";
 import { securityHeaders } from "./security-headers";
+import { startArchiveScheduler } from "@/lib/stats/archive-scheduler";
 import { STATIC_ROOT, notFound, resolveExportPath } from "./static";
 import { staticCache } from "./static-cache";
 import { verifySession } from "./verify-session";
@@ -27,10 +28,37 @@ app.use("*", serveStatic({ root: STATIC_ROOT, rewriteRequestPath: (path) => reso
 app.notFound(notFound);
 
 const port = Number(process.env.PORT || 3000);
+
+// 未捕获异常的兼容出口：没有 onError 时 Hono 会回纯文本 "Internal Server Error"
+// （前端 res.json() 直接抛 SyntaxError，看不到真正的错误码）。这里统一成 JSON，
+// 并只把「可预期的手输入错误」回成 400，其余 500 只给通用文案，不回显内部细节。
+const CLIENT_ERROR_NAMES = new Set([
+  "FilterParamError",
+  "FilterValidationError",
+  "DimensionFilterError",
+  "BodyTooLargeError",
+  "InvalidJsonBodyError",
+]);
+
+app.onError((err, c) => {
+  const name = (err as Error)?.name ?? "";
+  if (CLIENT_ERROR_NAMES.has(name)) {
+    return c.json({ success: false, error: (err as Error).message }, 400);
+  }
+  if (!c.req.path.startsWith("/api/")) {
+    // 静态资源/页面：保持文本形态（与静态服务的错误习惯一致）
+    console.error(`[server] ${c.req.method} ${c.req.path} failed:`, err);
+    return c.text("Internal Server Error", 500);
+  }
+  console.error(`[server] ${c.req.method} ${c.req.path} failed:`, err);
+  return c.json({ success: false, error: "Internal server error" }, 500);
+});
+
 const hostname = process.env.HOSTNAME || "0.0.0.0";
 
 const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
   console.log(`[server] listening on http://${hostname}:${info.port}`);
+  startArchiveScheduler();
 });
 
 // 优雅关闭：docker stop / tsx watch 重启发 SIGTERM，先停接收、让在途请求

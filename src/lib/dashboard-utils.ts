@@ -10,11 +10,16 @@ import {
   resolveAgentUserAgentsMulti,
   type AgentUaFilter,
 } from "@/lib/agent-utils";
+import {
+  resolveDimensionFilter,
+  type DimensionFilter,
+} from "@/lib/dimension-filter";
 
 export interface DashboardFilters {
   providerFilter: string[] | null;
   modelFilter: string[] | null;
   agentUaFilter: AgentUaFilter;
+  dimensionFilter: DimensionFilter;
 }
 
 export class FilterValidationError extends Error {
@@ -29,7 +34,9 @@ export class FilterValidationError extends Error {
 export async function resolveDashboardFilters(
   providers: string[],
   models: string[],
-  agents: string[]
+  agents: string[],
+  devices: string[],
+  vkNames: string[]
 ): Promise<DashboardFilters> {
   const groups = await loadHiddenProviderGroups();
 
@@ -101,5 +108,15 @@ export async function resolveDashboardFilters(
     agentUaFilter = resolved.filter;
   }
 
-  return { providerFilter, modelFilter, agentUaFilter };
+  // device / vk 维度：device 名 → id 集，vk 名按 token_records.agent 精确匹配
+  const dimensionFilter = await resolveDimensionFilter(devices, vkNames).catch(
+    (err) => {
+      if (err instanceof Error && err.name === "DimensionFilterError") {
+        throw new FilterValidationError(err.message);
+      }
+      throw err;
+    }
+  );
+
+  return { providerFilter, modelFilter, agentUaFilter, dimensionFilter };
 }

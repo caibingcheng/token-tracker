@@ -22,7 +22,7 @@ export const POST = withAuth(async (_request: NextRequest, ctx: any) => {
       .where(eq(upstreamsTable.id, upstreamId))
   )[0];
   if (!upstream) {
-    return NextResponse.json({ success: false, error: "Upstream not found" }, { status: 404 });
+    return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
   }
   const probe = await healthTracker.probeNow(upstreamId);
   return NextResponse.json({ success: true, probe });

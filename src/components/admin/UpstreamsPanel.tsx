@@ -312,7 +312,7 @@ export default function UpstreamsPanel() {
         // 默认展开详情，预加载所有 keys
         await Promise.all(data.map((u) => loadKeys(u.id)));
       } else {
-        setError(json.error || "Failed to load upstreams");
+        setError(json.error || "Failed to load providers");
       }
     } catch {
       setError("Network error");
@@ -408,7 +408,7 @@ export default function UpstreamsPanel() {
           });
       const json = await res.json();
       if (!json.success) {
-        setError(json.error || "Failed to save upstream");
+        setError(json.error || "Failed to save provider");
         return;
       }
       const upstreamId = editingId ?? (json.data as { id: number }).id;
@@ -492,24 +492,24 @@ export default function UpstreamsPanel() {
   // 删除上游不可逆点：key 只存密文，删掉后必须重新粘贴原始 key 才能重建
   const handleDelete = async (u: UpstreamItem) => {
     const ok = await confirm({
-      title: "Delete upstream",
+      title: "Delete provider",
       tone: "danger",
       confirmLabel: "Delete",
       message: (
         <div className="space-y-2">
           <p>
-            Delete upstream{" "}
+            Delete provider{" "}
             <code className="rounded bg-gray-100 px-1 py-0.5 text-xs">{u.name}</code>?
           </p>
           <ul className="list-disc space-y-1 pl-5 text-xs text-gray-600">
             <li>
               <strong>{u.keyCount} API key{plural(u.keyCount)}</strong> will be deleted with it
-              — stored keys are encrypted and cannot be exported, so re-creating this upstream
+              — stored keys are encrypted and cannot be exported, so re-creating this provider
               means pasting the original keys again.
             </li>
             <li>
               <strong>{u.enabledModels.length} model config{plural(u.enabledModels.length)}</strong>{" "}
-              is removed from routing; requests for models no other upstream serves will fail
+              is removed from routing; requests for models no other provider serves will fail
               immediately.
             </li>
             <li>Usage history is kept.</li>
@@ -529,7 +529,7 @@ export default function UpstreamsPanel() {
     if (u.enabled) {
       const lastEnabled = !upstreams.some((other) => other.id !== u.id && other.enabled);
       const ok = await confirm({
-        title: "Disable upstream",
+        title: "Disable provider",
         tone: "warning",
         confirmLabel: "Disable",
         message: (
@@ -541,15 +541,15 @@ export default function UpstreamsPanel() {
             <ul className="list-disc space-y-1 pl-5 text-xs text-gray-600">
               <li>
                 Its <strong>{u.enabledModels.length} model config{plural(u.enabledModels.length)}</strong>{" "}
-                leave routing immediately — requests for models no other upstream serves will fail
-                until another upstream covers them.
+                leave routing immediately — requests for models no other provider serves will fail
+                until another provider covers them.
               </li>
               <li>Nothing is deleted: keys and models are kept, Enable restores it instantly.</li>
             </ul>
             {lastEnabled && (
               <p className="rounded bg-amber-50 p-2 text-xs text-amber-700">
-                This is the only enabled upstream — all gateway traffic will fail until another
-                upstream is enabled.
+                This is the only enabled provider — all gateway traffic will fail until another
+                provider is enabled.
               </p>
             )}
           </div>
@@ -589,7 +589,7 @@ export default function UpstreamsPanel() {
           </p>
           {!otherActive && (
             <p className="rounded bg-amber-50 p-2 text-xs text-amber-700">
-              This is the last enabled key — the upstream cannot serve any request until another
+              This is the last enabled key — the provider cannot serve any request until another
               key is added.
             </p>
           )}
@@ -659,7 +659,7 @@ export default function UpstreamsPanel() {
           <p className="text-xs text-gray-600">
             {modelCount} model{plural(modelCount)} × {u.activeKeyCount} enabled key
             {plural(u.activeKeyCount)} = up to <strong>{requests}</strong> billed request
-            {plural(requests)} on your upstream account. Results also refresh the health flags.
+            {plural(requests)} on your provider account. Results also refresh the health flags.
           </p>
         </div>
       ),
@@ -1008,7 +1008,7 @@ export default function UpstreamsPanel() {
           } ${formExpanded ? "mb-3" : ""}`}
         >
           <h2 className="text-base font-semibold">
-            {editingId ? `Edit Upstream #${editingId}` : "New Upstream"}
+            {editingId ? `Edit Provider #${editingId}` : "New Provider"}
           </h2>
           {canToggleForm && (
             <svg
@@ -1079,7 +1079,7 @@ export default function UpstreamsPanel() {
               Auth Header{" "}
               <span
                 className="cursor-help text-gray-400"
-                title={"Which header carries the upstream API key — the real difference between the options. It also sets default probe endpoints and accepted request styles: anthropic adds the anthropic-version header; gemini speaks /v1beta paths (model in the URL). Relays serving anthropic/gemini models via OpenAI-compatible endpoints use 'Authorization: Bearer' (default); per-model probe overrides below cover their endpoint styles."}
+                title={"Which header carries the provider API key — the real difference between the options. It also sets default probe endpoints and accepted request styles: anthropic adds the anthropic-version header; gemini speaks /v1beta paths (model in the URL). Relays serving anthropic/gemini models via OpenAI-compatible endpoints use 'Authorization: Bearer' (default); per-model probe overrides below cover their endpoint styles."}
               >
                 (?)
               </span>
@@ -1285,7 +1285,7 @@ export default function UpstreamsPanel() {
             <label className="mb-1 block text-xs text-gray-600">
               Header Transforms{" "}
               <span className="text-gray-400">
-                (optional outbound headers; saved with this upstream)
+                (optional outbound headers; saved with this provider)
               </span>
             </label>
             <div className="space-y-2">
@@ -1402,7 +1402,7 @@ export default function UpstreamsPanel() {
                 ))}
             </datalist>
             <p className="mt-1 hidden text-[10px] text-gray-400 md:block">
-              optional; probes unhealthy upstream
+              optional; probes unhealthy provider
             </p>
           </div>
           <div className="md:col-span-3">
@@ -1453,7 +1453,7 @@ export default function UpstreamsPanel() {
             <label className="mb-1 block text-xs text-gray-600">
               Per-model Probe Endpoints{" "}
               <span className="text-gray-400">
-                (optional; exact model name match, takes precedence over the upstream-level probe
+                (optional; exact model name match, takes precedence over the provider-level probe
                 config above)
               </span>
             </label>
@@ -1539,11 +1539,11 @@ export default function UpstreamsPanel() {
               + Add per-model probe
             </button>
             <p className="mt-1 text-[10px] text-gray-400">
-              Lets one upstream mix endpoint styles (chat / responses / embeddings / rerank /
+              Lets one provider mix endpoint styles (chat / responses / embeddings / rerank /
               anthropic messages / gemini generateContent / …) without splitting into multiple
               entries. {"{{model}}"} works in both path and body. Each entry probes that model via
               its own endpoint (no fallback to the second style); models without an entry use the
-              upstream-level config above.
+              provider-level config above.
             </p>
           </div>
           <div className="md:col-span-3 flex items-center gap-2">
@@ -1588,7 +1588,7 @@ export default function UpstreamsPanel() {
           <div className="flex h-full w-full flex-col rounded-none bg-white shadow-xl md:h-auto md:max-h-[80vh] md:w-full md:max-w-2xl md:rounded-lg md:py-0">
             <div className="flex items-center justify-between border-b px-5 py-3">
               <h3 className="font-semibold">
-                Select models for {form.name.trim() || "new upstream"}
+                Select models for {form.name.trim() || "new provider"}
                 <span className="ml-2 text-xs font-normal text-gray-400">
                   {modelPicker.models.length} available · {modelPicker.selected.size} selected
                 </span>
@@ -1681,7 +1681,7 @@ export default function UpstreamsPanel() {
                       <div className="mt-5 border-t border-gray-200 pt-3">
                         <div className="flex items-center justify-between gap-2">
                           <h4 className="text-xs font-medium text-gray-500">
-                            Removed from upstream ({pickerMissing.length})
+                            Removed from provider ({pickerMissing.length})
                           </h4>
                           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-gray-500 hover:text-gray-700">
                             <input
@@ -1696,14 +1696,14 @@ export default function UpstreamsPanel() {
                           </label>
                         </div>
                         <p className="mb-2 mt-1 text-xs text-gray-400">
-                          These previously enabled models were not returned by the upstream list.
+                          These previously enabled models were not returned by the provider list.
                           Keep them selected to retain, or clear the section to drop them.
                         </p>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
                           {visiblePickerMissing.map((model) => (
                             <label
                               key={model}
-                              title="No longer available on this upstream"
+                              title="No longer available on this provider"
                               className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-gray-50"
                             >
                               <input
@@ -1754,7 +1754,7 @@ export default function UpstreamsPanel() {
       <div className="space-y-3">
         {upstreams.length === 0 && (
           <div className="rounded-lg border border-dashed border-gray-300 p-8 text-center text-gray-400">
-            No upstreams configured yet. Create one above.
+            No providers configured yet. Create one above.
           </div>
         )}
         {upstreams.map((u) => (
@@ -1792,7 +1792,7 @@ export default function UpstreamsPanel() {
                 {u.enabled && u.activeKeyCount === 0 && (
                   <span
                     className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-600"
-                    title="No enabled API keys — this upstream cannot serve any request. Add or enable keys via Edit."
+                    title="No enabled API keys — this provider cannot serve any request. Add or enable keys via Edit."
                   >
                     no active keys
                   </span>
@@ -1812,7 +1812,7 @@ export default function UpstreamsPanel() {
                 {u.unhealthy && (
                   <span
                     className="rounded bg-red-50 px-1.5 py-0.5 text-[10px] font-medium text-red-600"
-                    title="All keys failed on real requests. Auto-probed every 30 min; requests are routed to other upstreams meanwhile."
+                    title="All keys failed on real requests. Auto-probed every 30 min; requests are routed to other providers meanwhile."
                   >
                     unhealthy
                   </span>
@@ -1820,7 +1820,7 @@ export default function UpstreamsPanel() {
                 {u.hasProxy && (
                   <span
                     className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500"
-                    title="Requests to this upstream go through an HTTP(S) CONNECT proxy"
+                    title="Requests to this provider go through an HTTP(S) CONNECT proxy"
                   >
                     via proxy {u.proxyDisplay ?? ""}
                   </span>
@@ -1944,7 +1944,7 @@ export default function UpstreamsPanel() {
                       title={
                         u.activeKeyCount === 0
                           ? "No enabled API key — nothing to test with"
-                          : "Test all models against this upstream"
+                          : "Test all models against this provider"
                       }
                     >
                       {testingAll[u.id] ? "Testing..." : "Test all"}
@@ -1970,7 +1970,7 @@ export default function UpstreamsPanel() {
                         <CopyableCode>{m}</CopyableCode>
                         {unavailable && (
                           <span
-                            title="This model returned 404/403 on this upstream and was skipped in routing. Auto-recovers after 30 min."
+                            title="This model returned 404/403 on this provider and was skipped in routing. Auto-recovers after 30 min."
                             className="rounded bg-amber-100 px-1 py-px text-[9px] font-medium text-amber-600"
                           >
                             unavailable
@@ -2050,7 +2050,7 @@ export default function UpstreamsPanel() {
                     </>
                   ) : (
                     <span className="text-amber-500">
-                      No probe model — unhealthy upstream cannot auto-recover
+                      No probe model — unhealthy provider cannot auto-recover
                     </span>
                   )}
                 </div>
