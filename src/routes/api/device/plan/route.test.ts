@@ -316,7 +316,7 @@ describe("POST /api/device/plan", () => {
     expect(row!.sessionId).not.toBe("not-a-hash");
   });
 
-  it("models 模式：返回快照、无 hop、reservedRpm=0", async () => {
+  it("models 模式：返回快照、无 hop、reservedRpm=0，且不建 plan 行（不会变成 relay_gap）", async () => {
     const seeded = await seed();
     const res = await POST(
       planRequest(seeded.token, chatPlan({ path: "/v1/models", model: null }))
@@ -326,6 +326,12 @@ describe("POST /api/device/plan", () => {
     expect(body.hops).toEqual([]);
     expect(body.modelsSnapshot).toContain("gpt-a");
     expect(body.quota).toEqual({ reservedTokens: 0, reservedRpm: 0 });
+    // relay 对 models 模式拿到快照就返回，永远不发 report —— 建行只会在 10 分钟后
+    // 被 sweep 当成预留泄漏计数（relay_gap_count）
+    const rows = await withSkipCache(async () =>
+      db.select().from(devicePlansTable).where(eq(devicePlansTable.planId, body.planId))
+    );
+    expect(rows).toHaveLength(0);
   });
 
   it("header transforms 在中心求值：fill 按 relay 上报的 header 名判定，override 含空值都要下发", async () => {

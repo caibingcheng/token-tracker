@@ -248,33 +248,38 @@ export const POST = withDeviceAuth(async (request: NextRequest, device: DeviceCo
       };
     });
 
-    await initDatabase();
-    await withSkipCache(async () => {
-      await db.insert(devicePlansTable).values({
-        planId,
-        deviceId: device.id,
-        virtualKeyId: virtualKey.id,
-        hopsJson: JSON.stringify(
-          hops.map((h) => ({
-            hopIndex: h.hopIndex,
-            upstreamId: h.upstreamId,
-            keyId: h.keyId,
-            realModel: h.realModel,
-          }))
-        ),
-        mode: input.mode,
-        protocol: input.protocol,
-        requestModel: input.model,
-        userAgent: input.userAgent,
-        sessionId: result.routeSessionId,
-        recordSessionId: result.recordSessionId,
-        endpointKind: classifyEndpointKind(path),
-        reservedTokens: result.quota.reservedTokens,
-        reservedRpm: result.quota.reservedRpm,
-        createdAt: new Date(now).toISOString(),
-        expiresAt,
+    // models 模式不建 plan 行：无 hop（无 lease 可读）、无 usage（relay 拿到 modelsSnapshot 就
+    // 直接返回，从不 report）、配额预留全 0 —— 除「10 分钟后过期」外没有任何消费者。留着它
+    // 只会把每次 GET /models 记成一次 relay 泄漏（relay_gap_count），污染 plansLastMinute。
+    if (mode !== "models") {
+      await initDatabase();
+      await withSkipCache(async () => {
+        await db.insert(devicePlansTable).values({
+          planId,
+          deviceId: device.id,
+          virtualKeyId: virtualKey.id,
+          hopsJson: JSON.stringify(
+            hops.map((h) => ({
+              hopIndex: h.hopIndex,
+              upstreamId: h.upstreamId,
+              keyId: h.keyId,
+              realModel: h.realModel,
+            }))
+          ),
+          mode: input.mode,
+          protocol: input.protocol,
+          requestModel: input.model,
+          userAgent: input.userAgent,
+          sessionId: result.routeSessionId,
+          recordSessionId: result.recordSessionId,
+          endpointKind: classifyEndpointKind(path),
+          reservedTokens: result.quota.reservedTokens,
+          reservedRpm: result.quota.reservedRpm,
+          createdAt: new Date(now).toISOString(),
+          expiresAt,
+        });
       });
-    });
+    }
 
     const idleMs = await resolveStreamIdleTimeoutMs().catch(() => 30 * 60 * 1000);
 
