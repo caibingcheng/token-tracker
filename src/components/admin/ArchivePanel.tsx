@@ -154,40 +154,44 @@ export default function ArchivePanel() {
           />
         </div>
 
-        <div className="flex flex-col gap-4 border-t border-gray-100 pt-4 md:flex-row md:items-end md:gap-6">
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-gray-600">
-              Raw retention (days)
-            </span>
+        <div className="border-t border-gray-100 pt-4">
+          {/* 标签独占一行，输入框与按钮同处一行 —— 否则按钮会跟着 label 的
+              helper 文本一起被 items-end 拉到输入框下方 */}
+          <span className="mb-1 block text-xs font-medium text-gray-600">
+            Raw retention (days)
+          </span>
+          <div className="flex flex-wrap items-center gap-3">
             <input
               type="number"
               min={minDays}
               value={retentionDraft}
               onChange={(e) => setRetentionDraft(e.target.value)}
-              className="h-10 w-32 rounded border border-gray-300 px-2 text-sm tabular-nums md:h-8"
+              aria-label="Raw retention (days)"
+              className="h-10 w-32 rounded border border-gray-300 px-2 text-base tabular-nums md:h-8 md:text-sm"
             />
-            <span className="mt-1 block text-[11px] text-gray-400">
-              ≥ {minDays}, default {status?.defaultRetentionDays ?? 45}: the hourly chart and
-              latency stats read raw rows only
-            </span>
-          </label>
-          <button
-            type="button"
-            onClick={saveRetention}
-            disabled={busy || !retentionChanged || !retentionValid}
-            className={pillAction.primary}
-          >
-            {saving ? "Saving…" : "Save"}
-          </button>
+            <button
+              type="button"
+              onClick={saveRetention}
+              disabled={busy || !retentionChanged || !retentionValid}
+              className={`${pillAction.primary} md:h-8`}
+            >
+              {saving ? "Saving…" : "Save"}
+            </button>
 
-          <button
-            type="button"
-            onClick={runNow}
-            disabled={busy}
-            className={pillAction.neutral}
-          >
-            {running ? "Archiving…" : "Run archive now"}
-          </button>
+            <button
+              type="button"
+              onClick={runNow}
+              disabled={busy}
+              className={`${pillAction.neutral} md:h-8`}
+            >
+              {running ? "Archiving…" : "Run archive now"}
+            </button>
+          </div>
+          <p className="mt-1 text-[11px] text-gray-400">
+            ≥ {minDays}, default {status?.defaultRetentionDays ?? 45}: the hourly chart and
+            latency stats read raw rows only. Raising it beyond your oldest data effectively
+            unarchives everything — Total Summary and the heatmap then scan raw rows in full.
+          </p>
         </div>
 
         <div aria-live="polite">
