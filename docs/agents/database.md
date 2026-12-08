@@ -28,7 +28,7 @@
   - `token_records.device_id`（NULL = 本机直连或 sync 推送；非 NULL = relay 来源；索引 `idx_token_records_device_created_at`）+ `virtual_keys.key_fingerprint`（vkFp = `sha256("vkfp:v1:"+明文)` hex，唯一索引，**只做认证索引、不参与 session 指纹**）。注意：`upstream_keys.device_id`（per-device key）已移除，存量列由 `migrateDropUpstreamKeyDeviceId()` 幂等 DROP
 - **全时段聚合归档区**（`src/lib/stats/archive.ts`，语义见 `docs/agents/data-conventions.md`「全时段聚合与归档区」）：
   - `token_daily_total`（utc_day TEXT PRIMARY KEY, input, cache_read, cache_write, output, request_count）：**一天一行**的 UTC 日聚合，只服务 Total Summary 与 365 天热力图；**没有 provider/model/agent 维度**（筛选不作用于这两处，不要再加维度列）
-  - `archive_days`（utc_day PRIMARY KEY, source_max_id, source_row_count, purged, archived_at）：已归档天 + 折叠到的 raw max(id)。**cutoff（settings `archive_cutoff_day`）不是直接从这张表推的**（见 data-conventions）
+  - `archive_days`（utc_day PRIMARY KEY, source_max_id, source_row_count, purged, archived_at）：已归档天 + 折叠到的 raw max(id)。**cutoff（settings `archive_cutoff_day`）不是直接从这张表推的**（见 data-conventions）。`purged` 保留给将来的 raw 剪枝，**当前无任何代码写 1**（见 data-conventions「prune 未实现」）
   - `archive_dirty`（utc_day PRIMARY KEY, reason, created_at）：显式标脏的天；UPDATE 类改动不产生新 id，id 水位发现不了，必须走这张表
   - 三张表都由 `migrateArchiveTables()` 幂等建表，**不需要 drizzle schema 定义**（读写全走 `getRawClient()` 预编译语句）
 - **token_records 索引**：`idx_token_records_created_at` / `provider+created_at` / `model+created_at` / `provider+model+created_at` / `virtual_key_id` / `virtual_key_id+created_at` / `remote_instance_uid+created_at` / `device_id+created_at`，加上 `migrateTokenRecordDimensionIndexes()` 补的 `agent+created_at` 与 `user_agent`。**`schema-sqlite.ts` 里 `idx_token_records_agent*` 的声明曾经只是 drizzle-kit 用、运行期从未创建**，导致 Key 筛选与 `/api/keys|agents` 的 DISTINCT 全表扫描；现在由迁移建，改 schema 声明时要同步改迁移，否则新库依旧缺索引

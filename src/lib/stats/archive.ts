@@ -6,7 +6,7 @@
 //
 // 归档语义：覆盖 `[最早数据日, cutoff)` 的 UTC 日，`cutoff` 之前的天由归档表提供、
 // 之后的天由 raw 明细提供，任何查询都按 `utc_day < cutoff` 二选一，不重叠、不遗漏。
-// cutoff 只在校验通过后单调推进（见 runArchivePass）。
+// cutoff 只在校验通过后才推进（失败可回退到最早失败的那一天，见 runArchivePass）。
 //
 // 归档表是 raw 的推导物：raw 明细永不在这里删除（是否清理是独立策略），
 // 任何一天都能按 raw 重建，因此校验失败可以整天丢弃重来。
@@ -233,10 +233,17 @@ export function requestArchivePass(reason: string): void {
 
 /**
  * 归档一轮：
- * 1. 清理超出保留窗口的归档行（保留天数调大时，raw 还在，回退由 raw 提供）
- * 2. 找出「新数据落在 cutoff 之前」的天 + 显式标脏的天，逐天重建（校验不过不进 cutoff）
- * 3. 按 archive_days 的连续性推进 cutoff
+ * 1. 找出「新数据落在 cutoff 之前」的天 + 显式标脏的天，逐天重建（校验不过不进 cutoff）
+ * 2. 推进 cutoff（全部成功 → 窗口边界；有失败 → 退到最早失败那天）
+ * 3. 清理 `>= nextCutoff` 的归档行（保留天数调大时这段由 raw 提供）
  * 4. 推进 id 水位
+ *
+ * **trim 必须在 cutoff 写入之后**：查询侧严格按 `utc_day < cutoff` 读归档段，`>= cutoff`
+ * 的残留行本来就不可见，所以晚删不会双算；反过来先删再写 cutoff 会留一个窗口 ——
+ * 进程在两者之间被杀时，`[新 cutoff, 旧 cutoff)` 既不在归档段（行已删）也不在 raw 段
+ * （`created_at >= cutoff` 把它排除），若期间又把保留天数改回原值，那几天再无任何通道
+ * 能发现它（band 条件不成立、id 全早于水位、不在 dirty 表），就是整天级永久少计。
+ * 删除下界用 `nextCutoff` 而不是 `cutoffDay`：有失败时前者才是在生效的边界。
  *
  * 一天一事务，天与天之间让出事件循环 —— 归档期间网关写请求最多等一次几十行的 INSERT。
  */
@@ -260,15 +267,9 @@ export async function runArchivePass(now = new Date()): Promise<ArchivePassResul
     const todayDay = utcDayOf(now.toISOString());
     const cutoffDay = shiftDayKey(todayDay, -retention);
 
-    // 1. 保留窗口内的归档行要被移除：这段区间由 raw 提供，留着会双算。
-    const trimmed = client
-      .prepare(`DELETE FROM token_daily_total WHERE utc_day >= ?`)
-      .run(cutoffDay);
-    client.prepare(`DELETE FROM archive_days WHERE utc_day >= ?`).run(cutoffDay);
-
     const previousCutoff = await getArchiveCutoffDay();
 
-    // 2. 候选天：
+    // 1. 候选天：
     //    a) id 水位之后插入、且落在 cutoff 之前的行所覆盖的天（迟到/重推历史）
     //    b) 显式标脏的天
     //    c) **窗口出口带**：cutoff 前移时，刚退出保留窗口的那一天所有行的 id 都早于水位，
@@ -328,7 +329,7 @@ export async function runArchivePass(now = new Date()): Promise<ArchivePassResul
       await yieldToEventLoop();
     }
 
-    // 3. cutoff 推进：全部成功 → 推到保留窗口边界；出现失败 → 退到最早失败的那一天
+    // 2. cutoff 推进：全部成功 → 推到保留窗口边界；出现失败 → 退到最早失败的那一天
     //    （它之前的天都已重建成功），保证查询侧不会把一个「有数据但没归档」的天算进归档区。
     //    允许回退：迟到数据让某个更早的天失败时，把 cutoff 退回那天比默默少算安全。
     const nextCutoff =
@@ -338,6 +339,13 @@ export async function runArchivePass(now = new Date()): Promise<ArchivePassResul
     if (nextCutoff !== previousCutoff) {
       await setSetting(SETTING_CUTOFF, nextCutoff);
     }
+
+    // 3. 清理 `>= nextCutoff` 的归档行（必须在 cutoff 写完之后，见函数头注释）。
+    //    失败回退时会把 `[nextCutoff, cutoffDay)` 的旧行也清掉，下一轮重来，不留垃圾。
+    const trimmed = client
+      .prepare(`DELETE FROM token_daily_total WHERE utc_day >= ?`)
+      .run(nextCutoff);
+    client.prepare(`DELETE FROM archive_days WHERE utc_day >= ?`).run(nextCutoff);
 
     // 4. id 水位：只推进到本轮开始时看到的 maxId（期间新写入的行留给下一轮）
     if (maxId > lastSeen) {

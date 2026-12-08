@@ -151,6 +151,69 @@ describe("archive pass", () => {
     expect(second.failedDays).toBe(0);
   });
 
+  it("归档表不残留 >= cutoff 的行（成功路径不变量，回退路径见下一条）", async () => {
+    await insertAt(`${daysAgo(70)}T01:00:00.000Z`, { input: 100 });
+    await insertAt(`${daysAgo(50)}T01:00:00.000Z`, { input: 200 });
+    await runArchivePass(NOW);
+
+    // 调大 → 调回：两次都在跑完的 pass 里推进 cutoff，期间不许留下
+    // `utc_day >= cutoff` 的归档行（旧实现先 trim 后写 cutoff，崩溃窗口里这段少计）
+    await setArchiveRetentionDays(200);
+    await runArchivePass(NOW);
+    await setArchiveRetentionDays(45);
+    await runArchivePass(NOW);
+
+    const cutoff = await getArchiveCutoffDay();
+    expect(cutoff).toBe(shiftDayKey("2026-06-01", -45));
+    const { getRawClient } = await import("@/lib/db");
+    const client = getRawClient();
+    const staleDaily = client
+      .prepare("SELECT COUNT(*) c FROM token_daily_total WHERE utc_day >= ?")
+      .get(cutoff) as { c: number };
+    const staleDays = client
+      .prepare("SELECT COUNT(*) c FROM archive_days WHERE utc_day >= ?")
+      .get(cutoff) as { c: number };
+    expect(staleDaily.c).toBe(0);
+    expect(staleDays.c).toBe(0);
+    // 两个老天被重新归档，没有在 trim 中被误删
+    const kept = client
+      .prepare("SELECT COUNT(*) c FROM token_daily_total")
+      .get() as { c: number };
+    expect(kept.c).toBe(2);
+    expect((await queryGlobalTotal()).totalInputUncached).toBe(300);
+  });
+
+  it("校验失败回退：cutoff 退到最早失败天，且不残留 >= cutoff 的归档行", async () => {
+    const failingDay = daysAgo(90);
+    const okDay = daysAgo(80);
+    await insertAt(`${failingDay}T01:00:00.000Z`, { input: 100 });
+    await insertAt(`${okDay}T01:00:00.000Z`, { input: 200 });
+
+    // 用触发器把落库值改错，让 rebuildDay 的读回校验失败（模拟某天重建失败）
+    const { getRawClient } = await import("@/lib/db");
+    const client = getRawClient();
+    client.exec(`CREATE TRIGGER tt_corrupt_archive AFTER INSERT ON token_daily_total
+                 WHEN NEW.utc_day = '${failingDay}'
+                 BEGIN UPDATE token_daily_total SET input = input + 1 WHERE utc_day = NEW.utc_day; END;`);
+    try {
+      const pass = await runArchivePass(NOW);
+      expect(pass.failedDays).toBe(1);
+      // 回退到最早失败那天（而不是窗口边界 cutoffDay）
+      expect(pass.cutoffDay).toBe(failingDay);
+      expect(await getArchiveCutoffDay()).toBe(failingDay);
+      // okDay 已重建成功、但 >= 新 cutoff 看不到 —— 必须被 trim 清掉，不能留成垃圾行。
+      // （trim 下界若误用 cutoffDay，这里会剩 1 行）
+      const stale = client
+        .prepare("SELECT COUNT(*) c FROM token_daily_total WHERE utc_day >= ?")
+        .get(failingDay) as { c: number };
+      expect(stale.c).toBe(0);
+      // 两天的数据都仍在：都退化给 raw 提供
+      expect((await queryGlobalTotal()).totalInputUncached).toBe(300);
+    } finally {
+      client.exec("DROP TRIGGER IF EXISTS tt_corrupt_archive");
+    }
+  });
+
   it("本地日热力图：近期走 raw（本地日）、归档段走 UTC 日，合计等于全量", async () => {
     await insertAt(`${daysAgo(100)}T23:30:00.000Z`, { input: 70 });
     await insertAt(`${daysAgo(3)}T01:00:00.000Z`, { input: 30 });
