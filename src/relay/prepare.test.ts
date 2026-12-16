@@ -1,6 +1,6 @@
 // relay prepare：model / stream / 会话素材 / vkFp / headerNames / body 上限与读取顺序
 import { describe, it, expect, afterEach } from "vitest";
-import { prepare, ensureIncludeUsage, RelayHttpError, rewriteBodyModel, stripQueryKey } from "./prepare";
+import { prepare, ensureIncludeUsage, rebaseSessionFingerprint, RelayHttpError, rewriteBodyModel, stripQueryKey } from "./prepare";
 import { computeSessionId, extractSessionInput } from "@/lib/gateway/session";
 import { virtualKeyFingerprint } from "@/lib/gateway/vk-fingerprint";
 
@@ -76,6 +76,30 @@ describe("prepare", () => {
     );
     expect(prepared.sessionFingerprint).toBeNull();
     expect(prepared.nativeSessionId).toHaveLength(256);
+  });
+
+  it("rebaseSessionFingerprint：换 vk 指纹重算会话指纹（隔离项跟着换）", async () => {
+    const body = {
+      model: "gpt-a",
+      messages: [{ role: "user", content: "hello" }],
+    };
+    // 客户端没带 key（无 authorization）：prepare 算出 vkFp=null、sessionFingerprint=null
+    const prepared = await prepare(
+      req("/v1/chat/completions", body, { authorization: "" }),
+      urlOf("/v1/chat/completions")
+    );
+    expect(prepared.vkFp).toBeNull();
+    expect(prepared.sessionFingerprint).toBeNull();
+    const fallback = virtualKeyFingerprint("vk-configured");
+    expect(rebaseSessionFingerprint(prepared, fallback)).toBe(
+      computeSessionId(extractSessionInput(body, "gpt-a", fallback, "openai"))
+    );
+    // 原生 session id 优先时不重算（与 prepare 内同规则）
+    const withNative = await prepare(
+      req("/v1/chat/completions", body, { "x-session-id": "native-1" }),
+      urlOf("/v1/chat/completions")
+    );
+    expect(rebaseSessionFingerprint(withNative, fallback)).toBeNull();
   });
 
   it("vkFp 只从 header 取（query 不参与认证），headerNames 小写化", async () => {

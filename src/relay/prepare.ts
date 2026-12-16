@@ -200,6 +200,22 @@ function sessionFingerprintOf(
   );
 }
 
+/**
+ * 用另一份 vk 指纹重算会话指纹：relay 配置了兜底 vk 时，请求最终按哪个 vk 计费，隔离项就要
+ * 用哪个 vk 的指纹（否则粘性对不上直连 / 与中心记的 vk 身份错位）。
+ * 原生 session id 优先时返回 null（与 prepare 内同规则）。
+ */
+export function rebaseSessionFingerprint(prepared: PreparedRequest, vkFp: string): string | null {
+  if (prepared.model === null || prepared.nativeSessionId !== null) return null;
+  return sessionFingerprintOf(
+    prepared.bodyJson,
+    prepared.bodyScan,
+    prepared.bodyBuffer,
+    prepared.model,
+    prepared.protocol,
+    vkFp
+  );
+}
 function hasMessagesOf(bodyJson: unknown, bodyScan: ScanResult | null, bodyBuffer: Uint8Array): boolean {
   if (bodyScan) {
     const span = bodyScan.fields.get("messages");

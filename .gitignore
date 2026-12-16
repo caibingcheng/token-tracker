@@ -6,6 +6,8 @@ node_modules/
 # 本仓两个构建产物：静态导出（next build output:'export'）与 esbuild 服务端 bundle
 out/
 build/
+# 桌面 app（desktop/）的 electron-builder 产物
+desktop/dist/
 # Next 自动生成，内容属实现细节（next dev 写 .next/dev/types，next build 写 .next/types）
 next-env.d.ts
 

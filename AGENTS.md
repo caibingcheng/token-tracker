@@ -23,6 +23,12 @@ npm run lint                # ESLint 9 flat config（Next 16 起 next lint 已�
 npm test                    # vitest 单元测试（src/**/*.test.ts）
 npx drizzle-kit studio      # Drizzle Studio（SQLite）
 
+# 桌面 relay（Electron 托盘，desktop/ 独立子包，默认端口 11333）
+cd desktop && npm ci && npm start        # 先产出 build/relay.js 再起 electron
+cd desktop && npm test                   # node --test：core.js 纯逻辑
+cd desktop && npm run dist:win           # Windows nsis exe（dist:linux → deb；需主仓已 npm install）
+# CI：.github/workflows/desktop.yml（tag 或手动）出 Windows exe / Linux deb artifact
+
 # Docker
 docker build -t token-tracker:test .                # 本地构建
 cp docker-compose.example.yml docker-compose.yml     # 首次使用：复制示例文件
@@ -37,7 +43,7 @@ docker compose up -d                                 # 本地运行
 | 新增或修改 `/api/*` 路由、认证、TOTP、recovery codes | `docs/agents/api-routes.md` |
 | `/v1/*` `/v1beta/*` `/raw/*` 代理链路、model 路由、failover、探活、usage 解析、header transforms、出站代理 | `docs/agents/gateway.md` |
 | 多实例同步（push / ingest / 水位 / uid） | `docs/agents/sync.md` |
-| 改 relay / sub node / `/api/device/*` / `/admin/devices` | `docs/agents/relay.md` |
+| 改 relay / sub node / `/api/device/*` / `/admin/devices` / `desktop/` 桌面壳 | `docs/agents/relay.md` |
 | 统计口径、Dashboard/Records 聚合、延迟统计、Dashboard 组件清单、定价、models.dev、model 归一化、Provider 匿名化、Agent 派生、时区、查询缓存 | `docs/agents/data-conventions.md` |
 | UI / 组件 / 新增表格弹窗 / 移动端适配 | `docs/agents/deployment.md` |
 | env、Dockerfile、docker-compose、GHCR 发布流程、安全响应头 | `docs/agents/deployment.md` |

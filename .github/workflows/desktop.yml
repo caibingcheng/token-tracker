@@ -1,0 +1,71 @@
+name: Desktop relay builds
+
+# 只出 relay 桌面壳的两个包（Windows nsis exe / Linux deb）：中心的镜像仍由 docker.yml 走。
+# tag 推送时跟镜像同版本同 commit；workflow_dispatch 可随时手出（build 版本记 dev）。
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: 1
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: dist:win
+            artifact: token-tracker-relay-windows
+            files: desktop/dist/*.exe
+          - os: ubuntu-latest
+            script: dist:linux
+            artifact: token-tracker-relay-linux
+            files: desktop/dist/*.deb
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+
+      # 主仓 npm ci 只为 scripts/build-server.mjs 里的 esbuild（不打 next build，不需要 GATEWAY_SECRET）
+      - run: npm ci
+
+      # desktop 是独立子包（electron + electron-builder），自己的 lock
+      - run: npm ci
+        working-directory: desktop
+
+      - run: npm test
+        working-directory: desktop
+
+      # 构建 build/relay.js 并打安装包；APP_VERSION 进 relay 的 build 版本字段
+      - name: Build installer
+        working-directory: desktop
+        run: npm run ${{ matrix.script }}
+        env:
+          APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+          # 未配置代码签名证书：不要让 electron-builder 去找
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error

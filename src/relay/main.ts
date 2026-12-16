@@ -7,7 +7,7 @@
 import { serve } from "@hono/node-server";
 import type { Context } from "hono";
 import { Hono } from "hono";
-import { prepare, RelayHttpError } from "./prepare";
+import { prepare, rebaseSessionFingerprint, RelayHttpError } from "./prepare";
 import { requestPlan, type PlanRequest } from "./plan-client";
 import { executePlan } from "./executor";
 import {
@@ -22,6 +22,11 @@ import {
   startPairing,
 } from "./pair";
 import { centerUrlHash, getCenterDeviceName, setCenterDeviceName } from "./state";
+import {
+  configuredVkFingerprint,
+  setConfiguredVkToken,
+  vkHostAllowed,
+} from "./vk-config";
 import { RELAY_BUILD, RELAY_VERSION } from "./version";
 import { privateUpstreamsAllowed } from "@/lib/gateway/url-guard";
 import { stripRawPassthroughPrefix } from "@/lib/gateway/url-utils";
@@ -35,9 +40,11 @@ const CLI_USAGE = `token-tracker relay
 
 Usage: relay [--center <url>] [--host <addr>] [--port <n>] [--state <path>]
              [--name <device-name>] [--allow-private-upstreams] [--pair-page <local|off|on>]
+             [--allow-vk-non-loopback]
 
 Env equivalents: CENTER_URL / HOSTNAME / PORT / RELAY_STATE_PATH / RELAY_DEVICE_NAME /
-ALLOW_PRIVATE_UPSTREAMS / RELAY_PAIR_PAGE. Flags win over env; both win over defaults.
+ALLOW_PRIVATE_UPSTREAMS / RELAY_PAIR_PAGE / RELAY_ALLOW_VK_NON_LOOPBACK.
+Flags win over env; both win over defaults.
 Defaults: host 127.0.0.1, port 3000, state <legacy ./data/> ? legacy : user config dir.`;
 
 function readCliArgsIntoEnv(argv: string[]): void {
@@ -49,6 +56,7 @@ function readCliArgsIntoEnv(argv: string[]): void {
     "--name": "RELAY_DEVICE_NAME",
     "--pair-page": "RELAY_PAIR_PAGE",
     "--allow-private-upstreams": "ALLOW_PRIVATE_UPSTREAMS",
+    "--allow-vk-non-loopback": "RELAY_ALLOW_VK_NON_LOOPBACK",
   };
   for (let i = 0; i < argv.length; i++) {
     const raw = argv[i]!;
@@ -127,6 +135,30 @@ function assertRelayEnv(): void {
 }
 
 assertRelayEnv();
+
+const port = Number(process.env.PORT || 3000);
+// CLI 个人设备默认只听回环；Docker 镜像显式 ENV HOSTNAME=0.0.0.0（Dockerfile），不受影响
+const hostname = process.env.HOSTNAME || "127.0.0.1";
+
+// 桌面外壳（Electron fork）经 IPC 注入配置：vk 不走 env / 命令行（ps 与 /proc/PID/environ 可见）。
+// fail-closed：收到 vk 时若监听在非回环地址且没显式开开关，直接丢掉并报错。
+function applyInjectedConfig(msg: unknown): void {
+  if (msg === null || typeof msg !== "object") return;
+  const m = msg as { type?: unknown; vk?: unknown };
+  if (m.type !== "relay-config") return;
+  if (typeof m.vk !== "string") return;
+  setConfiguredVkToken(m.vk);
+  if (!vkHostAllowed(hostname)) {
+    setConfiguredVkToken(null);
+    console.error(
+      `[relay] refusing injected virtual key: listening on ${hostname} requires RELAY_ALLOW_VK_NON_LOOPBACK=true`
+    );
+    return;
+  }
+  const fp = configuredVkFingerprint();
+  console.log(`[relay] virtual key ${fp ? `configured (${fp.slice(0, 8)}…)` : "cleared"} from desktop host`);
+}
+if (process.send) process.on("message", applyInjectedConfig);
 
 // /pair 页的访问控制要拿对端地址（默认只允许环回/私网来源）
 function remoteAddress(c: Context): string | null {
@@ -231,7 +263,15 @@ async function handleProxy(c: Context): Promise<Response> {
     if (err instanceof RelayHttpError) return errorResponse(err.status, err.type, err.message);
     throw err;
   }
-  if (!prepared.vkFp) {
+  const configuredFp = configuredVkFingerprint();
+  let vkFp = prepared.vkFp;
+  let sessionFingerprint = prepared.sessionFingerprint;
+  // 客户端没带 key → 用 relay 配置的 vk 兜底（会话指纹同步按配置 vk 重算）
+  if (vkFp === null && configuredFp !== null) {
+    vkFp = configuredFp;
+    sessionFingerprint = rebaseSessionFingerprint(prepared, vkFp);
+  }
+  if (!vkFp) {
     return errorResponse(401, "authentication_error", "Missing virtual key");
   }
 
@@ -241,13 +281,13 @@ async function handleProxy(c: Context): Promise<Response> {
     ? pathname.slice("/v1/responses/".length).split("/")[0] || null
     : null;
   const planRequest: PlanRequest = {
-    vkFp: prepared.vkFp,
+    vkFp,
     path: prepared.path,
     model: prepared.model,
     protocol: prepared.protocol,
     stream: prepared.stream,
     nativeSessionId: prepared.nativeSessionId,
-    sessionFingerprint: prepared.sessionFingerprint,
+    sessionFingerprint,
     hasMessages: prepared.hasMessages,
     responseId,
     userAgent: c.req.header("user-agent")?.slice(0, 512) ?? null,
@@ -259,6 +299,18 @@ async function handleProxy(c: Context): Promise<Response> {
   const planStartedAt = Date.now();
   try {
     planned = await requestPlan(deviceToken, planRequest);
+    // 配置 vk 兜底：客户端自带的 key 被中心判为未知（dummy key / 已被删的 vk）→ 换配置 vk 重试一次
+    if (
+      !planned.ok &&
+      planned.status === 401 &&
+      planned.error.error.type === "invalid_api_key" &&
+      configuredFp !== null &&
+      planRequest.vkFp !== configuredFp
+    ) {
+      planRequest.vkFp = configuredFp;
+      planRequest.sessionFingerprint = rebaseSessionFingerprint(prepared, configuredFp);
+      planned = await requestPlan(deviceToken, planRequest);
+    }
   } catch (err) {
     console.error(
       `[relay] rid=${rid} plan request failed after ${Date.now() - planStartedAt}ms: ${
@@ -376,10 +428,6 @@ app.notFound((c) =>
     : errorResponse(404, "not_found", "Not found")
 );
 
-const port = Number(process.env.PORT || 3000);
-// CLI 个人设备默认只听回环；Docker 镜像显式 ENV HOSTNAME=0.0.0.0（Dockerfile），不受影响
-const hostname = process.env.HOSTNAME || "127.0.0.1";
-
 const rt = pairRuntime();
 if (
   rt.state.centerUrlHash &&
@@ -407,3 +455,9 @@ function shutdown() {
 }
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
+// 桌面外壳（Windows）停止 relay 时发这个：那边 proc.kill() 是硬杀，先让 relay 自己关服务器
+if (process.send) {
+  process.on("message", (msg: unknown) => {
+    if (msg && typeof msg === "object" && (msg as { type?: unknown }).type === "relay-shutdown") shutdown();
+  });
+}

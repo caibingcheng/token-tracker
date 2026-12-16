@@ -47,18 +47,22 @@ const relayGuard = {
   },
 };
 
-await build({
-  entryPoints: ["src/server/index.ts"],
-  outfile: "build/server.js",
-  bundle: true,
-  platform: "node",
-  target: "node22",
-  format: "cjs",
-  // native prebuild，必须运行时从 node_modules 解析；Docker runner 只拷这一个包
-  //（其 require 面 = fs/path + prebuilds + 自身文件，零外部依赖）
-  external: ["better-sqlite3"],
-  logLevel: "info",
-});
+// --relay-only：桌面壳（desktop/）只要 build/relay.js，不必构建中心 bundle
+// （路径都是相对仓库根，所以调用方必须从仓库根跑；desktop 的 relay:bundle 即 `cd .. &&`）
+if (!process.argv.includes("--relay-only")) {
+  await build({
+    entryPoints: ["src/server/index.ts"],
+    outfile: "build/server.js",
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "cjs",
+    // native prebuild，必须运行时从 node_modules 解析；Docker runner 只拷这一个包
+    //（其 require 面 = fs/path + prebuilds + 自身文件，零外部依赖）
+    external: ["better-sqlite3"],
+    logLevel: "info",
+  });
+}
 
 await build({
   entryPoints: ["src/relay/main.ts"],

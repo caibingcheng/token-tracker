@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+    />
+    <title>Token Tracker Relay</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #0f1115;
+        --card: #171a21;
+        --fg: #e6e8ee;
+        --muted: #9aa3b2;
+        --accent: #6366f1;
+        --danger: #f87171;
+        --border: #2a2f3a;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      /* .author 样式里的 display 会盖掉 UA 的 [hidden]{display:none}，必须显式置 !important */
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      header {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-bottom: 12px;
+      }
+      h1 {
+        font-size: 18px;
+        margin: 0;
+      }
+      h2 {
+        font-size: 14px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 10px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 14px;
+        margin-bottom: 12px;
+      }
+      .row {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        margin-bottom: 6px;
+        flex-wrap: wrap;
+      }
+      .label {
+        color: var(--muted);
+        /* 固定列宽保证值列对齐；nowrap 防中文文案（如「上一次 plan 结果」）折成两行 */
+        width: 132px;
+        flex: none;
+        white-space: nowrap;
+      }
+      code {
+        background: #00000030;
+        padding: 2px 6px;
+        border-radius: 4px;
+      }
+      /* Base URL 的 value 是 code（带左内边距），去掉后文字起点与上下行的 span 对齐 */
+      .row code {
+        padding-left: 0;
+      }
+      button {
+        background: var(--accent);
+        color: #fff;
+        border: 0;
+        border-radius: 6px;
+        padding: 7px 12px;
+        min-height: 34px;
+        cursor: pointer;
+        font: inherit;
+      }
+      button.secondary {
+        background: transparent;
+        color: var(--fg);
+        border: 1px solid var(--border);
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 10px;
+        align-items: center;
+      }
+      label {
+        display: block;
+        margin-bottom: 10px;
+      }
+      input[type="text"],
+      input[type="url"],
+      input[type="number"],
+      input[type="password"],
+      select {
+        width: 100%;
+        margin-top: 4px;
+        padding: 7px 9px;
+        min-height: 34px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: #0b0d11;
+        color: var(--fg);
+        font: inherit;
+      }
+      label.check {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      label.check input {
+        width: 18px;
+        height: 18px;
+      }
+      .hint {
+        color: var(--muted);
+        font-size: 12px;
+        margin: -4px 0 10px;
+      }
+      .warn {
+        color: #fbbf24;
+      }
+      .error {
+        color: var(--danger);
+      }
+      .ok {
+        color: #34d399;
+      }
+      pre {
+        margin: 0;
+        max-height: 200px;
+        overflow: auto;
+        font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: var(--muted);
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .paircode {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+        margin: 6px 0 4px;
+      }
+      .paircode code {
+        font: 600 26px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+        letter-spacing: 0.18em;
+        padding: 6px 12px;
+        border: 1px dashed var(--border);
+      }
+      .tabs {
+        display: flex;
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+      .tab {
+        background: transparent;
+        color: var(--muted);
+        border: 1px solid var(--border);
+      }
+      .tab.active {
+        background: var(--accent);
+        color: #fff;
+        border-color: var(--accent);
+      }
+      textarea {
+        width: 100%;
+        min-height: 200px;
+        resize: vertical;
+        padding: 7px 9px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: #0b0d11;
+        color: var(--fg);
+        font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Token Tracker Relay</h1>
+      <span id="version"></span>
+    </header>
+
+    <section class="card">
+      <div class="row"><span class="label" data-i18n="row.state">State</span><span id="runState">—</span></div>
+      <div class="row">
+        <span class="label" data-i18n="row.baseUrl">Base URL</span><code id="baseUrl">—</code>
+        <button id="copyBtn" class="secondary" data-i18n="btn.copy">Copy</button>
+        <button id="copyAgentBtn" class="secondary" data-i18n="btn.copyAgent">Copy For Agent</button>
+      </div>
+      <div class="row"><span class="label" data-i18n="row.pairing">Pairing</span><span id="pairState">—</span></div>
+      <div class="paircode" id="pairBox" hidden>
+        <code id="pairCode">—</code>
+        <button id="copyPairBtn" class="secondary" data-i18n="btn.copyCode">Copy code</button>
+      </div>
+      <div class="row"><span class="label" data-i18n="row.lastPlan">Last plan</span><span id="lastPlan">—</span></div>
+      <div class="actions">
+        <button id="startBtn" data-i18n="btn.start">Start</button>
+        <button id="stopBtn" class="secondary" data-i18n="btn.stop">Stop</button>
+        <button id="restartBtn" class="secondary" data-i18n="btn.restart">Restart</button>
+        <button id="reauthBtn" class="secondary" data-i18n="btn.reauth">Reauth (re-pair)</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="h2.settings">Settings</h2>
+      <div class="tabs">
+        <button id="tabUi" class="tab active" data-i18n="tab.ui">Form</button>
+        <button id="tabYaml" class="tab" data-i18n="tab.yaml">YAML</button>
+      </div>
+      <div id="paneUi">
+        <label
+          ><span data-i18n="field.locale">Language</span>
+          <select id="locale">
+            <option value="auto" data-i18n="option.auto">Follow system</option>
+            <option value="en">English</option>
+            <option value="zh">中文</option>
+          </select>
+        </label>
+        <label
+          ><span data-i18n="field.centerUrl">Center URL</span>
+          <input id="centerUrl" type="url" placeholder="https://center.example.com" spellcheck="false" />
+        </label>
+        <p class="hint" data-i18n="hint.centerUrl">
+          Plain http is allowed for loopback/LAN centers (http://192.168.x.x:3000, localhost, *.local).
+          Public hosts must use https.
+        </p>
+        <label
+          ><span data-i18n="field.deviceName">Device name</span>
+          <input id="deviceName" type="text" placeholder="relay-desktop" spellcheck="false" />
+        </label>
+        <label
+          ><span data-i18n="field.port">Port</span>
+          <input id="port" type="number" min="1" max="65535" placeholder="11333" />
+        </label>
+        <label
+          ><span data-i18n="field.vk">Virtual key (optional)</span>
+          <input id="vk" type="password" autocomplete="off" spellcheck="false" />
+        </label>
+        <p class="hint" id="vkHint"></p>
+        <button id="clearVkBtn" class="secondary" data-i18n="btn.clearVk">Clear stored virtual key</button>
+        <label class="check" style="margin-top: 12px">
+          <input id="autostart" type="checkbox" />
+          <span data-i18n="field.autostart">Start on login</span>
+        </label>
+      </div>
+      <div id="paneYaml" hidden>
+        <p class="hint" data-i18n="hint.yaml">
+          YAML replaces only the fields it contains; omitted fields keep their current value. Fields:
+          centerUrl, deviceName, port, vk, locale.
+        </p>
+        <textarea id="yamlText" spellcheck="false"></textarea>
+      </div>
+      <div class="actions">
+        <button id="saveBtn" data-i18n="btn.save">Save</button>
+        <span id="msg"></span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="h2.log">Relay log</h2>
+      <pre id="log"></pre>
+    </section>
+
+    <script src="i18n.js"></script>
+    <script src="yaml-config.js"></script>
+    <script src="settings.js"></script>
+  </body>
+</html>

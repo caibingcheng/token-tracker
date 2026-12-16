@@ -79,8 +79,8 @@ npm run build && node build/relay.js \
 ```
 
 仅需要 Node ≥22（bundle 无原生模块）。长选项与 env 一一映射：`--center`/`--host`/`--port`/
-`--state`/`--name`/`--pair-page`/`--allow-private-upstreams`（→ CENTER_URL / HOSTNAME / PORT /
-RELAY_STATE_PATH / RELAY_DEVICE_NAME / RELAY_PAIR_PAGE / ALLOW_PRIVATE_UPSTREAMS），支持
+`--state`/`--name`/`--pair-page`/`--allow-private-upstreams`/`--allow-vk-non-loopback`（→ CENTER_URL / HOSTNAME / PORT /
+RELAY_STATE_PATH / RELAY_DEVICE_NAME / RELAY_PAIR_PAGE / ALLOW_PRIVATE_UPSTREAMS / RELAY_ALLOW_VK_NON_LOOPBACK），支持
 `--flag value` 与 `--flag=value`，`--help` 打印用法；flag 覆盖 env，env 覆盖默认值。
 
 ### 版本号
@@ -91,6 +91,45 @@ RELAY_STATE_PATH / RELAY_DEVICE_NAME / RELAY_PAIR_PAGE / ALLOW_PRIVATE_UPSTREAMS
 `/pair/status` 的 `build` 字段。**不要把 build 版本拼进 relayVersion**——`isVersionAtLeast` 只认 3 段数字。
 
 启动自检（§13.1）会拒绝以下情况：出现中心专用 env（`SQLITE_DATABASE_PATH` / `ADMIN_API_KEY` / `LOCAL_ADMIN_BYPASS` / `GATEWAY_SECRET`）、缺 `CENTER_URL`、`CENTER_URL` 非 http(s)、公网明文 http。
+
+### 桌面 app（Electron 托盘，`desktop/`）
+
+`desktop/` 是**独立 npm 子包**（自己的 `package.json` / `package-lock.json`，不进主仓依赖树），把 `build/relay.js` 当资源打包：托盘菜单（启动 / 停止 / Reauth / Copy Base URL / Open `/pair` / Settings）+ 一个设置窗口。**只包 relay**（不打包中心的 `build/server.js`）：Windows 出 `nsis` exe，Linux 出 `deb`。
+
+| 能力 | 实现 |
+|---|---|
+| 子进程 | `fork(relay.js)`（Electron 下自动 `ELECTRON_RUN_AS_NODE`），env 只传 `CENTER_URL` / `HOSTNAME=127.0.0.1` / `PORT`（默认 **11333**）/ `RELAY_STATE_PATH`（userData）/ `RELAY_DEVICE_NAME` / `RELAY_PAIR_PAGE=local`；中心专用 env 由 `desktop/src/core.js` 的 `relayEnv()` 剥掉 |
+| 监听地址 | 桌面壳**只监听回环**，不提供切非回环的开关；`normalizeConfig()` 忽略旧 `config.json` 里的 `allowNonLoopback`（升级即收敛回 `127.0.0.1`） |
+| 内网 http 中心 | `CENTER_URL` 的 host 是环回/内网字面量（`localhost` / `*.local` / `127.x` / `10.x` / `172.16-31.x` / `192.168.x` / `100.64-127.x` / `::1` / `fc|fd` / `fe80:`）时，`relayEnv()` 自动设 `ALLOW_PRIVATE_UPSTREAMS=true`——relay 的启动自检（`assertRelayEnv`）与出站守卫（`scope: sync`）都要它才放行内网 http 中心；公网 host 的明文 http 仍被拒。副作用：同一开关也允许内网 upstream。域名中心需自行设 env |
+| 停止 | 先 IPC `{type:"relay-shutdown"}` 让 relay 自己关服务器（`src/relay/main.ts`），3s 未退才 `proc.kill()`——Windows 上 `SIGTERM` 是 `TerminateProcess` 硬杀 |
+| Reauth | 清掉 `relay.state.json` 的 `deviceToken` / `pairedAt`（fingerprint / 私钥保留）后重启 → 中心按 reauth 复用同一设备行 |
+| 配对码 / 状态 | 轮询本机 `GET /pair/status`（与 `/pair` 页同一份 `pairView()`）；未配对时设置页把 code 大字摆出来 + `Copy code`（IPC `relay:copyPairCode` 再问一次 `/pair/status`，拿不到就报 No pending pair code）；relay 日志 tail 进设置页 |
+| 开机自启 | Windows `app.setLoginItemSettings`（查询必须传与设置同一组 `{path, args}`，否则永远查回 false）；Linux 写 `~/.config/autostart/token-tracker-relay.desktop`；均带 `--hidden` 不弹窗 |
+| 配置存储 | `userData/config.json`：vk 用 `safeStorage` 加密（Windows DPAPI / Linux libsecret），钥匙串不可用时才回退 0600 明文 + UI 警告 |
+| pair token / 私钥 | 仍由 relay 写 `userData/relay.state.json`（0600；Windows 靠 `%APPDATA%` 用户 ACL，Linux 靠 0700 目录） |
+| 窗口行为 | 关窗只隐藏、托盘常驻；托盘 Quit 才停 relay 并退出（单实例锁） |
+| 复制给 Agent | `Copy For Agent`（IPC `relay:copyAgent`）写一份 BYOK 接入说明到剪贴板：Base URL（OpenAI 用 `{baseUrl}/v1`、Anthropic/Gemini 用 `{baseUrl}`）、该填的 key（配了 vk → 明文 `vk-xxx`；没配 → “填中心建的虚拟 key” + 命令里 `<your-key>` 占位）、1) `GET /v1/models` 取模型列表、2) `POST /v1/chat/completions` 测试请求、验收标准（正常 JSON，非 401/404）。vk 明文只在主进程拼文本，不回传 renderer |
+| 任意 key 兼容（relay 侧，不在 UI 提示） | 客户端必填 key 的 agent 可以随便填：带无效 key → 中心回 401 `invalid_api_key` → relay 用配置的 vk 重试一次（`src/relay/main.ts`）。没配 vk 时不行（会直接 401，客户端得带中心建的有效 vk）。`Copy For Agent` 只给真实 key，不写“随便填” |
+| YAML 配置 tab | 设置页两个 tab（界面配置 / YAML），共用底部 Save。YAML 解析在 `desktop/src/renderer/yaml-config.js`（UMD 极简解析：单层 `key: value`、忽略空行/`#` 注释/引号，只允许 `centerUrl`/`deviceName`/`port`/`vk`/`locale`/`autostart`；`autostart` 收 true/false/yes/no/on/off/1/0）。**替换原则**：只把出现过的字段合到当前已保存配置上，没写的保持现状（`vk:` 空值 = 清空；不写 `vk` 行 = 不改）。Save 先本地校验（语法/未知字段/port/locale/boolean），过了再走 `config:save`（主进程 `normalizeConfig` 又验一次，失败停留 YAML 并提示），成功才写盘、回 UI tab 并刷新表单。`autostart` 不进 `config.json`，走 `autostart:set`（`app.setLoginItemSettings` / Linux autostart 文件）；YAML 里只有 `autostart` 时不调 `config:save`，不会白白重启 relay。切到 YAML tab 时用当前配置生成模板，**不包含 vk 明文**（要换手填） |
+| 多语言 | `desktop/src/renderer/i18n.js`（UMD 字典，en/zh，无依赖）：偏好 `auto/en/zh` 存 `config.json` 的 `locale`（默认 auto），生效值 = 显式偏好 或 系统 `app.getLocale()`（`zh*` → zh，其余 en）。设置页下拉切换 → IPC `locale:set`（单独的 handler，不走 `config:save`，不会重启 relay）→ 主进程重建托盘菜单 + 回传 state，renderer `data-i18n` 静态文案与动态状态一起换。`normalizeConfig` 报错带 `code`，renderer 用 `errorText()` 查字典 |
+
+```powershell
+cd desktop; npm ci
+npm start            # 先跑 ../scripts/build-server.mjs 产出 build/relay.js，再 electron .
+npm run dist:win     # Windows nsis exe（assets/icon.ico）
+npm run dist:linux   # Linux deb
+npm test             # node --test：core.js 纯逻辑（配置校验 / env / 自启条目）
+```
+
+**CI 出包**：`.github/workflows/desktop.yml`——tag `v*.*.*` 或手动 `workflow_dispatch` → 两个 runner（`windows-latest` / `ubuntu-latest`）各自 `npm ci`（主仓 + desktop）→ `dist:win` / `dist:linux` → artifact `token-tracker-relay-windows`（`.exe`）/ `token-tracker-relay-linux`（`.deb`）。安装包未签名（Windows SmartScreen 首次会拦）。
+
+**vk 兜底（relay 侧 `src/relay/vk-config.ts`）**：客户端 header 带 key 时按客户端走；没带 key，或中心对客户端 key 回 401 `invalid_api_key`（dummy key / 已被删的 vk）时，用配置的 vk 重试一次（会话指纹用该 vk 的指纹经 `rebaseSessionFingerprint()` 重算，粘性与直连同 vk 一致）。Docker/CLI 方式没有注入通道，vk 兜底只在桌面 app 里可用。
+
+**凭证不进 env / 命令行**（`ps` 与 `/proc/PID/environ` 可读）：桌面端 fork 后经 IPC `child.send({type:"relay-config", vk})` 注入，relay 只保留 `sha256(vk)` 指纹，明文不落盘、不长期留内存。
+
+**监听限制**：配了 vk 的 relay 默认必须监听回环（`vkHostAllowed()`）。桌面壳恒为回环（无开关）；只有 CLI / Docker 的 relay 才可能监听 `0.0.0.0`，需显式 `RELAY_ALLOW_VK_NON_LOOPBACK=true`，relay 侧收到违反策略的注入会丢弃并报错（fail-closed）。
+
+未做：桌面 app 未签名（首次运行有 Windows SmartScreen 提示）；未配 macOS 打包。
 
 ## 配对（RFC 8628）
 
