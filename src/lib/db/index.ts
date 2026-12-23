@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { wrapDatabaseClient, invalidateQueryCache } from "./cache";
 import { offsetMinutesToSqlModifiers } from "@/lib/timezone-utils";
-import { migrateColumns, migrateTokenRecordsModelColumns, migrateNamedRoutesTables, migrateNamedRouteTargetsNullableUpstream, migrateSyncInstancesTable, migrateIngestTokensTable, migrateDropUpstreamKeyDeviceId, backfillVirtualKeyFingerprints, migrateTokenRecordDimensionIndexes, migrateArchiveTables } from "./migrate";
+import { migrateColumns, migrateTokenRecordsModelColumns, migrateNamedRoutesTables, migrateNamedRouteTargetsNullableUpstream, migrateSyncInstancesTable, migrateIngestTokensTable, migrateDropUpstreamKeyDeviceId, migrateUpstreamProviderIds, backfillVirtualKeyFingerprints, migrateTokenRecordDimensionIndexes, migrateArchiveTables } from "./migrate";
 
 let db: any;
 let rawClient: any;
@@ -164,6 +164,8 @@ async function ensureClient() {
       health_check_model TEXT,
       health_status TEXT,
       health_updated_at TEXT,
+      provider_id TEXT,
+      use_provider_id_prefix INTEGER NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
     CREATE TABLE IF NOT EXISTS upstream_keys (
@@ -377,9 +379,17 @@ async function ensureClient() {
         { name: "probe_config", definition: "probe_config TEXT" },
         { name: "model_probe_configs", definition: "model_probe_configs TEXT" },
         { name: "classifier_models", definition: "classifier_models TEXT" },
+        { name: "provider_id", definition: "provider_id TEXT" },
+        {
+          name: "use_provider_id_prefix",
+          definition: "use_provider_id_prefix INTEGER NOT NULL DEFAULT 0",
+        },
       ],
     },
   ]);
+
+  // upstreams.provider_id 回填（幂等）：存量行空值 → 由 name 推导（小写化，非字母数字转 '_'）
+  migrateUpstreamProviderIds(client);
 
   // token_records 专用迁移：model 列改为真实名 + request_model 回填 + target_model 删除
   migrateTokenRecordsModelColumns(client);

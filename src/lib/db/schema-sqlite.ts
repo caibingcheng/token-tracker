@@ -57,6 +57,8 @@ export const upstreams = sqliteTable("upstreams", {
   probeConfig: text("probe_config"), // JSON: {path, body}，自定义探活端点；NULL = 默认 chat → responses 双风格
   modelProbeConfigs: text("model_probe_configs"), // JSON: [{model, path, body}]，per-model 探活端点（精确匹配）；NULL/[] = 无
   classifierModels: text("classifier_models"), // JSON: [{model, type, maxInputTokens?, path?}]，声明该 upstream 可作分类器的模型；NULL = 无
+  providerId: text("provider_id"), // provider 命名空间 id（默认由 name 推导；开启前缀时对外暴露为 <providerId>/<model>）
+  useProviderIdPrefix: integer("use_provider_id_prefix").notNull().default(0), // 1 = 模型必须以 <providerId>/<model> 访问，转发前置内部剥离
   createdAt: text("created_at").$defaultFn(() => new Date().toISOString()),
 });
 

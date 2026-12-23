@@ -52,6 +52,8 @@ export interface UpstreamItem {
   probeConfig: ProbeConfig | null;
   modelProbeConfigs: ModelProbeConfig[];
   classifierModels: ClassifierModelEntry[];
+  providerId: string;
+  useProviderIdPrefix: boolean;
   createdAt: string;
 }
 
@@ -105,6 +107,8 @@ interface FormState {
   proxyUrl: string;
   probePath: string;
   probeBody: string;
+  providerId: string;
+  useProviderIdPrefix: boolean;
 }
 
 const EMPTY_FORM: FormState = {
@@ -118,6 +122,8 @@ const EMPTY_FORM: FormState = {
   proxyUrl: "",
   probePath: "",
   probeBody: "",
+  providerId: "",
+  useProviderIdPrefix: false,
 };
 
 interface FormKeyTestResult {
@@ -341,6 +347,8 @@ export default function UpstreamsPanel() {
       priority: Number(form.priority) || 0,
       healthCheckModel: form.healthCheckModel.trim() || null,
       balanceFetchMode: form.balanceFetchMode,
+      providerId: form.providerId.trim(),
+      useProviderIdPrefix: form.useProviderIdPrefix,
     };
     // Proxy URL 写后不可读：编辑态输入为空时省略字段（保持），除非勾选"清除代理"
     if (proxyUrl) {
@@ -465,6 +473,8 @@ export default function UpstreamsPanel() {
       proxyUrl: "",
       probePath: u.probeConfig?.path ?? "",
       probeBody: u.probeConfig ? JSON.stringify(u.probeConfig.body, null, 2) : "",
+      providerId: u.providerId ?? "",
+      useProviderIdPrefix: u.useProviderIdPrefix === true,
     });
     setClearProxy(false);
     // 存量配置与预置不匹配时显示为 custom，且不被「内容回算」弹回
@@ -1169,6 +1179,36 @@ export default function UpstreamsPanel() {
               </p>
             )}
           </div>
+          </div>
+          <div className="md:col-span-3 grid grid-cols-1 gap-3 md:grid-cols-[260px_1fr]">
+            <div>
+              <label className="mb-1 block text-xs text-gray-600">
+                Provider ID <span className="hidden md:inline text-gray-400">(default from name)</span>
+              </label>
+              <input
+                value={form.providerId}
+                onChange={(e) => setForm({ ...form, providerId: e.target.value })}
+                placeholder={form.name ? form.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "provider" : "e.g. deepseek"}
+                className="w-full rounded border border-gray-300 px-3 py-2 text-base md:text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              />
+            </div>
+            <div className="flex items-end pb-2">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-600 min-h-[40px] md:min-h-0">
+                <input
+                  type="checkbox"
+                  checked={form.useProviderIdPrefix}
+                  onChange={(e) => setForm({ ...form, useProviderIdPrefix: e.target.checked })}
+                  className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                />
+                <span>
+                  Use provider id as model prefix
+                  <span className="text-gray-400">
+                    {" "}
+                    (models exposed as {form.providerId.trim() || "provider_id"}/model; plain model name no longer routes here)
+                  </span>
+                </span>
+              </label>
+            </div>
           </div>
           <div className="md:col-span-3">
             <label className="mb-1 block text-xs text-gray-600">

@@ -3,7 +3,12 @@ import { desc, eq, count } from "drizzle-orm";
 import { db, initDatabase, upstreamsTable, upstreamKeysTable } from "@/lib/db";
 import { withSkipCache } from "@/lib/db/cache";
 import { withAuth } from "@/lib/auth/guard";
-import { isProtocol, parseEnabledModels } from "@/lib/gateway/model-router";
+import {
+  deriveProviderId,
+  isProtocol,
+  isValidProviderId,
+  parseEnabledModels,
+} from "@/lib/gateway/model-router";
 import {
   isBalanceFetchMode,
   balanceAutoFetchOf,
@@ -101,6 +106,8 @@ export const GET = withAuth(async () => {
         probeConfig: parseProbeConfig(row.probeConfig),
         modelProbeConfigs: parseModelProbeConfigs(row.modelProbeConfigs),
         classifierModels: parseClassifierModels(row.classifierModels),
+        providerId: row.providerId ?? deriveProviderId(row.name),
+        useProviderIdPrefix: row.useProviderIdPrefix === 1,
         createdAt: row.createdAt,
       });
     }
@@ -146,6 +153,27 @@ export const POST = withAuth(async (request: NextRequest) => {
       }
       throw err;
     }
+
+    // provider id：缺省/空串 → 由 name 推导（小写化，非字母数字转 '_'）；不做全局唯一校验
+    const rawProviderId =
+      typeof body.providerId === "string" ? body.providerId.trim() : "";
+    if (body.providerId !== undefined && body.providerId !== null && typeof body.providerId !== "string") {
+      return NextResponse.json({ success: false, error: "Invalid providerId" }, { status: 400 });
+    }
+    const providerId = rawProviderId === "" ? deriveProviderId(name) : rawProviderId;
+    if (!isValidProviderId(providerId)) {
+      return NextResponse.json(
+        { success: false, error: "Invalid providerId: non-empty, <=64 chars, no '/' or whitespace" },
+        { status: 400 }
+      );
+    }
+    if (body.useProviderIdPrefix !== undefined && typeof body.useProviderIdPrefix !== "boolean") {
+      return NextResponse.json(
+        { success: false, error: "useProviderIdPrefix must be a boolean" },
+        { status: 400 }
+      );
+    }
+    const useProviderIdPrefix = body.useProviderIdPrefix === true;
 
     const enabledModels = Array.isArray(body.enabledModels)
       ? body.enabledModels.filter((m) => typeof m === "string")
@@ -249,6 +277,8 @@ export const POST = withAuth(async (request: NextRequest) => {
           probeConfig,
           modelProbeConfigs,
           classifierModels,
+          providerId,
+          useProviderIdPrefix: useProviderIdPrefix ? 1 : 0,
         })
         .returning();
       const { ip, userAgent } = extractClientInfo(request);

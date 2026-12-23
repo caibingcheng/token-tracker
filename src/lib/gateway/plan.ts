@@ -512,24 +512,28 @@ export async function buildPlan(
     }
     // 候选去重 + 健康过滤；无健康候选时兜底（unhealthy 也尝试），不留 502
     const seen = new Set<number>();
-    const allCandidates: UpstreamRoute[] = [];
+    const allCandidates: typeof candidates = [];
     for (const candidate of candidates) {
       if (seen.has(candidate.upstream.id)) continue;
       seen.add(candidate.upstream.id);
-      allCandidates.push(candidate.upstream);
+      allCandidates.push(candidate);
     }
     for (const candidate of allCandidates) {
-      const upDown = deps.health && !(await deps.health.isHealthy(candidate.id));
+      const upDown = deps.health && !(await deps.health.isHealthy(candidate.upstream.id));
       const modelDown =
-        deps.health?.isModelHealthy && !(await deps.health.isModelHealthy(candidate.id, model));
+        deps.health?.isModelHealthy &&
+        !(await deps.health.isModelHealthy(candidate.upstream.id, candidate.targetModel));
       if (upDown || modelDown) continue;
-      hops.push({ upstream: candidate, targetModel: model });
+      hops.push({ upstream: candidate.upstream, targetModel: candidate.targetModel });
     }
     if (hops.length === 0) {
       deps.log?.(
         `[gateway] no healthy candidates for model: ${model}; falling back to unhealthy upstreams`
       );
-      hops = allCandidates.map((u) => ({ upstream: u, targetModel: model }));
+      hops = allCandidates.map((c) => ({
+        upstream: c.upstream,
+        targetModel: c.targetModel,
+      }));
     }
   }
 
@@ -575,10 +579,11 @@ export async function buildPlan(
   for (const hop of hops) {
     const keys = await deps.resolveUpstreamKeys(hop.upstream.id);
     if (keys.length === 0) continue; // 无 key 的 upstream 不产生 hop
-    const hopModel = namedRoute ? hop.targetModel : model;
+    // hopModel = 发往上游的真实名（命名路由目标 / provider id 前缀剥离后）；与请求名相同则不改写
+    const hopModel = hop.targetModel;
     const hopPath =
-      namedRoute && protocol === "gemini"
-        ? pathname.replace(/^(\/v1(?:\/?beta)?\/models\/)[^/:]+/, `$1${hopModel}`)
+      (namedRoute || hopModel !== model) && protocol === "gemini"
+        ? pathname.replace(/^(\/v1(?:\/?beta)?\/models\/)[^:]+/, `$1${hopModel}`)
         : pathname;
     const url = `${joinUrlPath(hop.upstream.baseUrl, hopPath)}${query}`;
     const privateNetwork = requiresPrivateNetwork(hop.upstream);

@@ -3,7 +3,12 @@ import { eq } from "drizzle-orm";
 import { db, initDatabase, upstreamsTable, upstreamKeysTable, upstreamModelHealthTable } from "@/lib/db";
 import { withSkipCache } from "@/lib/db/cache";
 import { withAuth } from "@/lib/auth/guard";
-import { isProtocol, parseEnabledModels } from "@/lib/gateway/model-router";
+import {
+  deriveProviderId,
+  isProtocol,
+  isValidProviderId,
+  parseEnabledModels,
+} from "@/lib/gateway/model-router";
 import { isBalanceFetchMode, balanceAutoFetchOf, normalizeBalanceFetchMode } from "@/lib/gateway/balance";
 import {
   validateUpstreamBaseUrl,
@@ -74,6 +79,8 @@ async function withKeys(upstream: any) {
     probeConfig: parseProbeConfig(upstream.probeConfig),
     modelProbeConfigs: parseModelProbeConfigs(upstream.modelProbeConfigs),
     classifierModels: parseClassifierModels(upstream.classifierModels),
+    providerId: upstream.providerId ?? deriveProviderId(upstream.name),
+    useProviderIdPrefix: upstream.useProviderIdPrefix === 1,
     keys: keyRows.map((k: any) => ({
       id: k.id,
       enabled: k.enabled === 1,
@@ -146,6 +153,38 @@ export const PATCH = withAuth(async (request: NextRequest, ctx: any) => {
         throw err;
       }
       values.baseUrl = baseUrl;
+    }
+    // provider id：显式字符串覆盖；空串 → 重新由 name 推导（name 变更时用新名）；省略保持现状
+    if (body.providerId !== undefined && body.providerId !== null) {
+      if (typeof body.providerId !== "string") {
+        return NextResponse.json({ success: false, error: "Invalid providerId" }, { status: 400 });
+      }
+      const trimmed = body.providerId.trim();
+      const nextProviderId =
+        trimmed === ""
+          ? deriveProviderId(
+              typeof values.name === "string" ? values.name : upstream.name
+            )
+          : trimmed;
+      if (!isValidProviderId(nextProviderId)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Invalid providerId: non-empty, <=64 chars, no '/' or whitespace",
+          },
+          { status: 400 }
+        );
+      }
+      values.providerId = nextProviderId;
+    }
+    if (body.useProviderIdPrefix !== undefined) {
+      if (typeof body.useProviderIdPrefix !== "boolean") {
+        return NextResponse.json(
+          { success: false, error: "useProviderIdPrefix must be a boolean" },
+          { status: 400 }
+        );
+      }
+      values.useProviderIdPrefix = body.useProviderIdPrefix ? 1 : 0;
     }
     if (Array.isArray(body.enabledModels)) {
       values.enabledModels = JSON.stringify(

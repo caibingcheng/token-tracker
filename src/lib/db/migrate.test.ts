@@ -8,6 +8,7 @@ import {
   migrateSyncInstancesTable,
   migrateIngestTokensTable,
   migrateDropUpstreamKeyDeviceId,
+  migrateUpstreamProviderIds,
   backfillVirtualKeyFingerprints,
 } from "./migrate";
 import { encryptSecret } from "@/lib/gateway/crypto";
@@ -772,5 +773,30 @@ describe("relay 设备补列与 vkFp 回填", () => {
     expect(columns()).not.toContain("device_id");
     // 其它列不受影响
     expect(columns()).toContain("api_key_encrypted");
+  });
+});
+
+describe("migrateUpstreamProviderIds", () => {
+  it("回填空 provider_id（由 name 推导），保留已设置的值，重跑幂等", () => {
+    const mem = new Database(":memory:");
+    mem.exec(`CREATE TABLE upstreams (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      provider_id TEXT
+    )`);
+    mem.prepare("INSERT INTO upstreams (name, provider_id) VALUES (?, ?)").run("My Provider", null);
+    mem.prepare("INSERT INTO upstreams (name, provider_id) VALUES (?, ?)").run("DeepSeek!!", "custom");
+    mem.prepare("INSERT INTO upstreams (name, provider_id) VALUES (?, ?)").run("中文", "");
+
+    migrateUpstreamProviderIds(mem);
+    migrateUpstreamProviderIds(mem);
+
+    const rows = mem.prepare("SELECT name, provider_id FROM upstreams ORDER BY id").all() as any[];
+    expect(rows).toEqual([
+      { name: "My Provider", provider_id: "my_provider" },
+      { name: "DeepSeek!!", provider_id: "custom" },
+      { name: "中文", provider_id: "provider" },
+    ]);
+    mem.close();
   });
 });

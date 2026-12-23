@@ -3,6 +3,8 @@ import { eq } from "drizzle-orm";
 import { db, initDatabase, namedRouteTargetsTable, namedRoutesTable, upstreamsTable } from "@/lib/db";
 import { withAuth } from "@/lib/auth/guard";
 import {
+  deriveProviderId,
+  exposedModelName,
   isProtocol,
   parseEnabledModels,
   routeModelByProtocol,
@@ -22,6 +24,8 @@ interface UpstreamSummary {
   priority: number;
   enabled: boolean;
   enabledModels: string[];
+  providerId: string;
+  useProviderIdPrefix: boolean;
   unhealthy: boolean;
   modelUnhealthy: string[];
 }
@@ -32,6 +36,7 @@ interface CandidateInfo {
   priority: number;
   matchedPattern: string;
   matchType: "exact" | "wildcard";
+  targetModel: string;
   upstreamUnhealthy: boolean;
   modelUnavailable: boolean;
 }
@@ -78,6 +83,8 @@ function toUpstreamRoute(row: any): UpstreamRoute {
     priority: row.priority,
     enabled: row.enabled === 1,
     enabledModels: parseEnabledModels(row.enabledModels),
+    providerId: row.providerId ?? deriveProviderId(row.name),
+    useProviderIdPrefix: row.useProviderIdPrefix === 1,
   };
 }
 
@@ -110,6 +117,8 @@ export const GET = withAuth(async () => {
     priority: row.priority,
     enabled: row.enabled === 1,
     enabledModels: parseEnabledModels(row.enabledModels),
+    providerId: row.providerId ?? deriveProviderId(row.name),
+    useProviderIdPrefix: row.useProviderIdPrefix === 1,
     unhealthy: upstreamUnhealthy.has(row.id),
     modelUnhealthy: Array.from(upstreamModelUnhealthy.get(row.id) ?? []),
   }));
@@ -180,11 +189,12 @@ export const GET = withAuth(async () => {
 
   const toCandidate = (
     c: { upstreamId: number; name: string; priority: number; matchedPattern: string; matchType: "exact" | "wildcard" },
-    model: string
+    realModel: string
   ): CandidateInfo => ({
     ...c,
+    targetModel: realModel,
     upstreamUnhealthy: upstreamUnhealthy.has(c.upstreamId),
-    modelUnavailable: upstreamModelUnhealthy.get(c.upstreamId)?.has(model) ?? false,
+    modelUnavailable: upstreamModelUnhealthy.get(c.upstreamId)?.has(realModel) ?? false,
   });
 
   // 命名路由 resolve 行：候选池 = 目标池展开（显式目标单 hop；auto 目标按命名路由嵌套 >
@@ -200,6 +210,7 @@ export const GET = withAuth(async () => {
       priority: c.priority,
       matchedPattern: c.matchedPattern,
       matchType: c.matchType,
+      targetModel: c.targetModel,
       upstreamUnhealthy: c.upstreamUnhealthy,
       modelUnavailable: c.modelUnavailable,
     }));
@@ -230,10 +241,23 @@ export const GET = withAuth(async () => {
     if (!u.enabled) continue;
     for (const pattern of u.enabledModels) {
       if (!pattern) continue;
+      // 开启 provider id 前缀的 upstream：对外模型名 = <providerId>/<pattern>
+      const exposed = exposedModelName(
+        {
+          id: u.id,
+          name: u.name,
+          protocol: u.protocol,
+          baseUrl: u.baseUrl,
+          priority: u.priority,
+          providerId: u.providerId,
+          useProviderIdPrefix: u.useProviderIdPrefix,
+        },
+        pattern
+      );
       if (pattern.endsWith("*")) {
         const list = wildcardPatternsByProtocol.get(u.protocol) ?? [];
         list.push({
-          pattern,
+          pattern: exposed,
           upstreamId: u.id,
           name: u.name,
           priority: u.priority,
@@ -241,7 +265,7 @@ export const GET = withAuth(async () => {
         wildcardPatternsByProtocol.set(u.protocol, list);
       } else {
         const set = concreteModelsByProtocol.get(u.protocol) ?? new Set<string>();
-        set.add(pattern);
+        set.add(exposed);
         concreteModelsByProtocol.set(u.protocol, set);
       }
     }
@@ -271,7 +295,7 @@ export const GET = withAuth(async () => {
                 matchedPattern: c.matchedPattern,
                 matchType: c.matchType,
               },
-              model
+              c.targetModel
             )
           ),
           overridden: true,
@@ -288,7 +312,7 @@ export const GET = withAuth(async () => {
             matchedPattern: c.matchedPattern,
             matchType: c.matchType,
           },
-          model
+          c.targetModel
         )
       );
       resolvedRoutes.push({
@@ -304,11 +328,13 @@ export const GET = withAuth(async () => {
                 matchedPattern: winner.matchedPattern,
                 matchType: winner.matchType,
               },
-              model
+              winner.targetModel
             )
           : null,
         candidates: candidateInfos,
-        effective: computeEffective(candidateInfos, (c) => isCandidateHealthy(c.upstreamId, model)),
+        effective: computeEffective(candidateInfos, (c) =>
+          isCandidateHealthy(c.upstreamId, c.targetModel)
+        ),
       });
     }
 

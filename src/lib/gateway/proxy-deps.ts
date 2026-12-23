@@ -353,6 +353,8 @@ export function createProxyDeps(): ProxyDeps {
             proxyUrl: decryptProxyUrl(row.proxyUrlEncrypted),
             headerTransforms: parseHeaderTransforms(row.headerTransforms),
             classifierModels: row.classifierModels ?? null,
+            providerId: row.providerId ?? null,
+            useProviderIdPrefix: row.useProviderIdPrefix === 1,
           })
         );
       });

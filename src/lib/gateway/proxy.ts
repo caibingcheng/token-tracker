@@ -10,6 +10,7 @@ import {
   findNamedRoute,
   sortNamedRouteTargets,
   expandNamedRouteTargets,
+  exposedModelName,
 } from "./model-router";
 import type { UpstreamRoute, ModelCandidate } from "./model-router";
 import { isEdgeBlockStatus } from "./upstream-client";
@@ -837,19 +838,19 @@ async function handleProxyRequestInner(
     // 无健康候选时兜底：回退全部候选（unhealthy 也尝试），不留 502
     const allCandidates = dedupeByUpstreamId(candidates);
     for (const candidate of allCandidates) {
-      const upDown = deps.health && !(await deps.health.isHealthy(candidate.id));
+      const upDown = deps.health && !(await deps.health.isHealthy(candidate.upstream.id));
       const modelDown =
         deps.health?.isModelHealthy &&
-        !(await deps.health.isModelHealthy(candidate.id, model));
-      if (upDown || modelDown) degradedUpstreams.add(candidate.id);
+        !(await deps.health.isModelHealthy(candidate.upstream.id, candidate.targetModel));
+      if (upDown || modelDown) degradedUpstreams.add(candidate.upstream.id);
       if (upDown || modelDown) continue;
-      hops.push({ upstream: candidate, targetModel: model });
+      hops.push({ upstream: candidate.upstream, targetModel: candidate.targetModel });
     }
     if (hops.length === 0) {
       deps.log?.(
         `[gateway] no healthy candidates for model: ${model}; falling back to unhealthy upstreams`
       );
-      hops = allCandidates.map((u) => ({ upstream: u, targetModel: model }));
+      hops = allCandidates.map((c) => ({ upstream: c.upstream, targetModel: c.targetModel }));
     }
   }
 
@@ -963,15 +964,15 @@ async function handleProxyRequestInner(
   // 只在收到响应头之前允许重试/切换（流式输出开始后不可重试）
   hopLoop: for (const hop of hops) {
     const upstream = hop.upstream;
-    // per-hop 改写：命名路由多目标各自 targetModel 不同，
-    // body / path 改写按当跳 upstream 计算，改用真实 model 名（与自动路由路径一致）
-    const hopModel = namedRoute ? hop.targetModel : model;
+    // per-hop 改写：命名路由 / provider id 前缀会改变发往上游的真实 model 名，
+    // body / path 改写按当跳 upstream 计算，改用真实 model 名（hopModel === model 时零改写）
+    const hopModel = hop.targetModel;
     let hopPath = path;
     let hopBodyBuffer = bodyBuffer;
-    if (namedRoute) {
+    if (namedRoute || hopModel !== model) {
       if (protocol === "gemini") {
         hopPath = path.replace(
-          /^(\/v1(?:\/?beta)?\/models\/)[^/:]+/,
+          /^(\/v1(?:\/?beta)?\/models\/)[^:]+/,
           `$1${hopModel}`
         );
       } else if (scannedMode && bodyScan) {
@@ -1155,7 +1156,7 @@ async function handleProxyRequestInner(
     deps.onComplete?.({ virtualKeyId: virtualKey.id }).catch(() => {});
     if (fallbackBusinessResponse) {
       const meta: RecordUsageMeta = {
-        model: namedRoute ? defaultHop.targetModel : model,
+        model: defaultHop.targetModel,
         provider: defaultUpstream.name,
         agent: virtualKey.name,
         inputTokens: 0,
@@ -1174,7 +1175,8 @@ async function handleProxyRequestInner(
         estimateInput,
         protocol,
         virtualKeyId: virtualKey.id,
-        virtualModelName: namedRoute?.name,
+        virtualModelName:
+          namedRoute?.name ?? (defaultHop.targetModel !== model ? model : undefined),
         clientSignal: request.signal,
       });
     }
@@ -1236,8 +1238,9 @@ async function handleProxyRequestInner(
 
   const latencyMs = Date.now() - startTime;
   const successModel = successUpstream ?? defaultUpstream;
+  const recordModel = (successHop ?? defaultHop).targetModel;
   const meta: RecordUsageMeta = {
-    model: namedRoute ? (successHop ?? defaultHop).targetModel : model,
+    model: recordModel,
     provider: successModel.name,
     agent: virtualKey.name,
     inputTokens: 0,
@@ -1258,7 +1261,7 @@ async function handleProxyRequestInner(
         estimateInput,
         protocol,
         virtualKeyId: virtualKey.id,
-        virtualModelName: namedRoute?.name,
+        virtualModelName: namedRoute?.name ?? (recordModel !== model ? model : undefined),
         startTime,
         clientSignal: request.signal,
         // responses create 成功：记下 response id 的 vk 归属（子路径透传时拦跨 vk retrieve）
@@ -1874,13 +1877,13 @@ function toRecordUsage(parsed: ParsedUsage | null, meta: RecordUsageMeta, interr
 // ---- 工具 ----
 
 // 候选按 upstream 去重（同一 upstream 可因 exact + wildcard 命中多次），保留首次出现顺序
-function dedupeByUpstreamId(candidates: ModelCandidate[]): UpstreamRoute[] {
+function dedupeByUpstreamId(candidates: ModelCandidate[]): ModelCandidate[] {
   const seen = new Set<number>();
-  const result: UpstreamRoute[] = [];
+  const result: ModelCandidate[] = [];
   for (const candidate of candidates) {
     if (seen.has(candidate.upstream.id)) continue;
     seen.add(candidate.upstream.id);
-    result.push(candidate.upstream);
+    result.push(candidate);
   }
   return result;
 }
@@ -1898,20 +1901,10 @@ export function collectEnabledModels(upstreams: UpstreamRoute[], manualNames: st
   const result = new Set<string>(manualNames);
   for (const upstream of upstreams) {
     if (upstream.enabled === false) continue;
-    const raw = upstream.enabledModels;
-    if (Array.isArray(raw)) {
-      for (const m of raw) {
-        if (!m.endsWith("*")) result.add(m);
-      }
-    } else if (typeof raw === "string") {
-      try {
-        const parsed = JSON.parse(raw) as string[];
-        for (const m of parsed) {
-          if (!m.endsWith("*")) result.add(m);
-        }
-      } catch {
-        // ignore
-      }
+    for (const m of parseEnabledModels(upstream.enabledModels)) {
+      if (m.endsWith("*")) continue;
+      // 开启 provider id 前缀的 upstream 对外暴露 <providerId>/<model>
+      result.add(exposedModelName(upstream, m));
     }
   }
   return Array.from(result).sort();

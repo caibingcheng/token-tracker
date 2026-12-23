@@ -413,6 +413,101 @@ describe("handleProxyRequest - encoded slash in path", () => {
   });
 });
 
+describe("handleProxyRequest - provider id prefix", () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    setOutboundFetchImpl(fetchMock);
+  });
+
+  afterEach(() => {
+    setOutboundFetchImpl(null);
+    fetchMock.mockReset();
+  });
+
+  const prefixDeps = () =>
+    mkDeps({
+      loadUpstreams: vi.fn(async () => [
+        mkUpstream({
+          id: 1,
+          name: "provider-a",
+          enabledModels: ["model_a"],
+          providerId: "provider_a",
+          useProviderIdPrefix: true,
+        }),
+      ]),
+      resolveUpstreamKeys: vi.fn(async () => ["key-1"]),
+    });
+
+  it("strips the prefix before forwarding and records real model + request_model", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          model: "model_a",
+          choices: [{ message: { role: "assistant", content: "hi" } }],
+          usage: { prompt_tokens: 3, completion_tokens: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    const deps = prefixDeps();
+    const res = await handleProxyRequest(
+      makeRequest("/v1/chat/completions", {
+        headers: { authorization: "Bearer vk-good" },
+        body: { model: "provider_a/model_a", messages: [{ role: "user", content: "hi" }] },
+      }),
+      deps
+    );
+    const text = await res.text();
+    expect(res.status).toBe(200);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const sentBody = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+    expect(sentBody.model).toBe("model_a");
+    expect(JSON.parse(text).model).toBe("provider_a/model_a");
+    expect(deps.onUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "model_a",
+        requestModel: "provider_a/model_a",
+      })
+    );
+  });
+
+  it("rejects the plain model name when prefix mode is on", async () => {
+    const res = await handleProxyRequest(
+      makeRequest("/v1/chat/completions", {
+        headers: { authorization: "Bearer vk-good" },
+        body: { model: "model_a", messages: [{ role: "user", content: "hi" }] },
+      }),
+      prefixDeps()
+    );
+    expect(res.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("exposes prefixed names in GET /v1/models and filters by vk allowlist", async () => {
+    const res = await handleProxyRequest(
+      makeRequest("/v1/models", {
+        method: "GET",
+        headers: { authorization: "Bearer vk-good" },
+      }),
+      mkDeps({
+        loadUpstreams: vi.fn(async () => [
+          mkUpstream({
+            id: 1,
+            name: "provider-a",
+            enabledModels: ["model_a", "gpt-*"],
+            providerId: "provider_a",
+            useProviderIdPrefix: true,
+          }),
+          mkUpstream({ id: 2, name: "plain", enabledModels: ["model_b"] }),
+        ]),
+      })
+    );
+    const body = (await res.json()) as { data: Array<{ id: string }> };
+    expect(body.data.map((m) => m.id)).toEqual(["model_b", "provider_a/model_a"]);
+  });
+});
+
 describe("handleProxyRequest - /raw passthrough", () => {
   const fetchMock = vi.fn();
 

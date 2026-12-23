@@ -1,6 +1,7 @@
 // 存量表不会通过 CREATE TABLE IF NOT EXISTS 补列，
 // 通过 PRAGMA table_info 检测缺失列并 ALTER TABLE 添加。
 import { decryptSecret } from "@/lib/gateway/crypto";
+import { deriveProviderId } from "@/lib/gateway/model-router";
 import { virtualKeyFingerprint } from "@/lib/gateway/vk-fingerprint";
 export interface MigrateColumn {
   name: string;
@@ -48,6 +49,19 @@ export function migrateTokenRecordsModelColumns(client: any): void {
       `UPDATE token_records SET model = target_model WHERE target_model IS NOT NULL`
     );
     client.exec(`ALTER TABLE token_records DROP COLUMN target_model`);
+  }
+}
+
+// upstreams.provider_id 回填（幂等）：空值行 → deriveProviderId(name)。
+// 仅回填空值，不覆盖用户显式设置的 provider id。
+export function migrateUpstreamProviderIds(client: any): void {
+  const rows: any[] = client
+    .prepare("SELECT id, name, provider_id FROM upstreams")
+    .all();
+  const update = client.prepare("UPDATE upstreams SET provider_id = ? WHERE id = ?");
+  for (const row of rows) {
+    if (typeof row.provider_id === "string" && row.provider_id.trim() !== "") continue;
+    update.run(deriveProviderId(typeof row.name === "string" ? row.name : ""), row.id);
   }
 }
 

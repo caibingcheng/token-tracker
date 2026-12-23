@@ -16,6 +16,8 @@ export interface SimUpstream {
   enabledModels: string[] | string;
   unhealthy: boolean;
   modelUnhealthy: string[];
+  providerId?: string | null;
+  useProviderIdPrefix?: boolean;
 }
 
 // 命名路由目标（与 proxy 的 NamedRouteTargetInfo 对齐）；upstreamId = null → auto 目标
@@ -51,6 +53,7 @@ export interface SimCandidate {
   priority: number;
   matchedPattern: string;
   matchType: "exact" | "wildcard";
+  targetModel: string; // 发往 upstream 的真实模型名（provider id 前缀剥离后）
   upstreamUnhealthy: boolean;
   modelUnavailable: boolean;
 }
@@ -109,6 +112,8 @@ function toUpstreamRoute(u: SimUpstream): UpstreamRoute {
     priority: u.priority,
     enabled: u.enabled,
     enabledModels: u.enabledModels,
+    providerId: u.providerId ?? null,
+    useProviderIdPrefix: u.useProviderIdPrefix === true,
   };
 }
 
@@ -119,6 +124,7 @@ function candidateFromMatch(c: ModelCandidate): SimCandidate {
     priority: c.upstream.priority,
     matchedPattern: c.matchedPattern,
     matchType: c.matchType,
+    targetModel: c.targetModel,
     upstreamUnhealthy: false,
     modelUnavailable: false,
   };
@@ -210,6 +216,7 @@ export function simulateRoute(
         priority: priorityByTargetId.get(p.targetId) ?? 0,
         matchedPattern: p.targetModel,
         matchType: "exact" as const,
+        targetModel: p.targetModel,
         upstreamUnhealthy: u.unhealthy,
         modelUnavailable: u.modelUnhealthy.includes(p.targetModel),
       };
@@ -254,7 +261,7 @@ export function simulateRoute(
     return {
       ...candidateFromMatch(c),
       upstreamUnhealthy: u.unhealthy,
-      modelUnavailable: u.modelUnhealthy.includes(model),
+      modelUnavailable: u.modelUnhealthy.includes(c.targetModel),
     };
   };
   const candidateInfos = candidates.map(toCandidateInfo);

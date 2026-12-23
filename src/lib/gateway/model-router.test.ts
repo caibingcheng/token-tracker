@@ -6,8 +6,91 @@ import {
   extractRequestModel,
   detectRequestProtocol,
   parseEnabledModels,
+  deriveProviderId,
+  exposedModelName,
+  resolveUpstreamModel,
+  isValidProviderId,
 } from "./model-router";
 import type { UpstreamRoute } from "./model-router";
+
+describe("provider id prefix", () => {
+  it("derives provider id from name: lowercase, non-alnum runs → '_', trimmed", () => {
+    expect(deriveProviderId("My Provider")).toBe("my_provider");
+    expect(deriveProviderId("DeepSeek!!")).toBe("deepseek");
+    expect(deriveProviderId("a---b")).toBe("a_b");
+    expect(deriveProviderId("  OpenRouter / v2 ")).toBe("openrouter_v2");
+    expect(deriveProviderId("中文名")).toBe("provider");
+    expect(deriveProviderId("")).toBe("provider");
+  });
+
+  it("validates provider id shape (non-empty, <=64, no '/' or whitespace)", () => {
+    expect(isValidProviderId("provider_a")).toBe(true);
+    expect(isValidProviderId("")).toBe(false);
+    expect(isValidProviderId("a/b")).toBe(false);
+    expect(isValidProviderId("a b")).toBe(false);
+    expect(isValidProviderId("x".repeat(65))).toBe(false);
+  });
+
+  it("prefix-enabled upstream only matches '<providerId>/<model>' and strips prefix", () => {
+    const u = mkUpstream({
+      id: 1,
+      enabledModels: ["model_a", "gpt-*"],
+      providerId: "provider_a",
+      useProviderIdPrefix: true,
+    });
+    expect(resolveUpstreamModel(u, "provider_a/model_a")).toBe("model_a");
+    expect(resolveUpstreamModel(u, "model_a")).toBeNull();
+    expect(resolveUpstreamModel(u, "provider_b/model_a")).toBeNull();
+    expect(resolveUpstreamModel(u, "provider_a/")).toBeNull();
+    expect(exposedModelName(u, "model_a")).toBe("provider_a/model_a");
+
+    const { candidates } = routeModelByProtocol("provider_a/model_a", "openai", [u]);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]!.targetModel).toBe("model_a");
+    expect(candidates[0]!.matchType).toBe("exact");
+    expect(routeModelByProtocol("model_a", "openai", [u]).candidates).toEqual([]);
+    expect(routeModel("model_a", [u])).toBeNull();
+
+    const wildcard = routeModelByProtocol("provider_a/gpt-4o", "openai", [u]);
+    expect(wildcard.winner?.targetModel).toBe("gpt-4o");
+  });
+
+  it("non-prefix upstreams keep matching the requested name verbatim", () => {
+    const plain = mkUpstream({ id: 1, enabledModels: ["model_a"] });
+    const prefixed = mkUpstream({
+      id: 2,
+      priority: 5,
+      enabledModels: ["model_a"],
+      providerId: "provider_a",
+      useProviderIdPrefix: true,
+    });
+    const unprefixedRoute = routeModelByProtocol("model_a", "openai", [plain, prefixed]);
+    expect(unprefixedRoute.winner?.upstream.id).toBe(1);
+    expect(routeModelByProtocol("model_a", "openai", [prefixed]).candidates).toEqual([]);
+
+    const prefixedRoute = routeModelByProtocol("provider_a/model_a", "openai", [plain, prefixed]);
+    expect(prefixedRoute.winner?.upstream.id).toBe(2);
+    expect(prefixedRoute.winner?.targetModel).toBe("model_a");
+  });
+
+  it("falls back to derived id when providerId is empty", () => {
+    const u = mkUpstream({
+      name: "My Provider",
+      enabledModels: ["m"],
+      providerId: null,
+      useProviderIdPrefix: true,
+    });
+    expect(resolveUpstreamModel(u, "my_provider/m")).toBe("m");
+    expect(exposedModelName(u, "m")).toBe("my_provider/m");
+  });
+
+  it("extractGeminiModel accepts prefixed model names containing '/':", () => {
+    expect(extractGeminiModel("/v1beta/models/provider_a/gemini-pro:generateContent")).toBe(
+      "provider_a/gemini-pro"
+    );
+    expect(extractGeminiModel("/v1beta/models/gemini-pro:generateContent")).toBe("gemini-pro");
+  });
+});
 
 function mkUpstream(overrides: Partial<UpstreamRoute>): UpstreamRoute {
   return {

@@ -20,6 +20,8 @@ export interface UpstreamRoute {
   proxyUrl?: string | null; // HTTP CONNECT 代理明文 URL（解密后），null = 直连
   headerTransforms?: HeaderTransform[]; // 出站 header 变换（最后一棒）
   classifierModels?: string | null; // upstreams.classifier_models 原始 JSON（命名路由分类器声明）
+  providerId?: string | null; // 对外命名空间 id（默认由 name 推导；仅 useProviderIdPrefix 生效）
+  useProviderIdPrefix?: boolean; // true = 客户端必须用 "<providerId>/<model>" 访问，转发前隐式剥离
 }
 
 // 命名路由：客户端请求的虚拟名 name + protocol → 目标 upstream 的真实模型。
@@ -133,7 +135,8 @@ export function expandNamedRouteTargets(opts: {
       for (const c of candidates) {
         if (seen.has(c.upstream.id)) continue;
         seen.add(c.upstream.id);
-        hops.push({ targetId: ownerTargetId ?? t.id, upstream: c.upstream, targetModel: t.upstreamModel });
+        // 发往 upstream 的真实名用候选解析结果（provider id 前缀已剥离）
+        hops.push({ targetId: ownerTargetId ?? t.id, upstream: c.upstream, targetModel: c.targetModel });
       }
       if (seen.size === 0) {
         log?.(
@@ -171,9 +174,57 @@ export function parseEnabledModels(raw: string | string[] | null | undefined): s
 }
 
 // 从 Gemini URL path 提取 model：/v1beta/models/{model}:generateContent
+// 模型名允许含 "/"（provider id 前缀形态 provider_a/gemini-pro）
 export function extractGeminiModel(path: string): string | null {
-  const match = path.match(/^\/v1(?:\/?beta)?\/models\/([^/:]+)/);
-  return match ? match[1]! : null;
+  const match = path.match(/^\/v1(?:\/?beta)?\/models\/([^:]+)/);
+  return match ? match[1]!.replace(/\/+$/, "") : null;
+}
+
+// provider id 默认值：小写化，非 [a-z0-9] 连续片段转单个 '_'，去首尾 '_'（空 → "provider"）
+export function deriveProviderId(name: string): string {
+  const derived = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return derived || "provider";
+}
+
+export const MAX_PROVIDER_ID_LENGTH = 64;
+
+// provider id 合法形态：非空、≤64、不含 '/'（前缀分隔符）与空白
+export function isValidProviderId(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= MAX_PROVIDER_ID_LENGTH &&
+    !/[\s/]/.test(value)
+  );
+}
+
+// 开启 provider id 前缀时该 upstream 的对外命名空间（未开启 → null）
+export function providerIdPrefix(upstream: UpstreamRoute): string | null {
+  if (!upstream.useProviderIdPrefix) return null;
+  const id = (upstream.providerId ?? "").trim();
+  return id || deriveProviderId(upstream.name);
+}
+
+// 客户端请求名 → 发往该 upstream 的真实模型名：
+// 未开启前缀 → 原样；开启前缀 → 必须以 "<providerId>/" 开头，否则 null（不匹配该 upstream）
+export function resolveUpstreamModel(
+  upstream: UpstreamRoute,
+  requestedModel: string
+): string | null {
+  const prefix = providerIdPrefix(upstream);
+  if (prefix === null) return requestedModel;
+  const head = `${prefix}/`;
+  if (!requestedModel.startsWith(head)) return null;
+  const real = requestedModel.slice(head.length);
+  return real.length > 0 ? real : null;
+}
+
+// 客户端可见的模型名（/v1/models 并集用）：开启前缀的 upstream 加 "<providerId>/"
+export function exposedModelName(upstream: UpstreamRoute, realModel: string): string {
+  const prefix = providerIdPrefix(upstream);
+  return prefix === null ? realModel : `${prefix}/${realModel}`;
 }
 
 // 根据请求 path 判断协议：
@@ -206,16 +257,19 @@ export interface ModelCandidate {
   upstream: UpstreamRoute;
   matchedPattern: string;
   matchType: MatchType;
+  targetModel: string; // 发往 upstream 的真实模型名（provider id 前缀剥离后）
 }
 
 function upstreamMatchesModel(upstream: UpstreamRoute, model: string): ModelCandidate[] {
+  const targetModel = resolveUpstreamModel(upstream, model);
+  if (targetModel === null) return [];
   const patterns = parseEnabledModels(upstream.enabledModels);
   const candidates: ModelCandidate[] = [];
   for (const pattern of patterns) {
-    if (pattern === model) {
-      candidates.push({ upstream, matchedPattern: pattern, matchType: "exact" });
-    } else if (modelMatchesPattern(pattern, model)) {
-      candidates.push({ upstream, matchedPattern: pattern, matchType: "wildcard" });
+    if (pattern === targetModel) {
+      candidates.push({ upstream, matchedPattern: pattern, matchType: "exact", targetModel });
+    } else if (modelMatchesPattern(pattern, targetModel)) {
+      candidates.push({ upstream, matchedPattern: pattern, matchType: "wildcard", targetModel });
     }
   }
   return candidates;
@@ -239,22 +293,18 @@ function pickWinner(candidates: ModelCandidate[]): ModelCandidate | null {
 export function routeModel(model: string, upstreams: UpstreamRoute[]): RouteMatch | null {
   const enabled = upstreams.filter((u) => u.enabled !== false);
 
-  const exact = enabled.find((u) => {
-    const patterns = parseEnabledModels(u.enabledModels);
-    return patterns.includes(model);
-  });
+  const exact = enabled.find((u) =>
+    upstreamMatchesModel(u, model).some((c) => c.matchType === "exact")
+  );
   if (exact) {
     return { upstream: exact, matchedPattern: model };
   }
 
   let best: RouteMatch | null = null;
   for (const upstream of enabled) {
-    const patterns = parseEnabledModels(upstream.enabledModels);
-    for (const pattern of patterns) {
-      if (modelMatchesPattern(pattern, model)) {
-        if (!best || upstream.priority < best.upstream.priority) {
-          best = { upstream, matchedPattern: pattern };
-        }
+    for (const candidate of upstreamMatchesModel(upstream, model)) {
+      if (!best || upstream.priority < best.upstream.priority) {
+        best = { upstream, matchedPattern: candidate.matchedPattern };
       }
     }
   }
