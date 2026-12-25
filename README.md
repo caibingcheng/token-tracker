@@ -90,7 +90,7 @@ docker compose up -d
 
 首次启动三步：
 
-1. 打开 `http://host:3000/admin`，用 `ADMIN_API_KEY` 登录（未设置时出现首次设置向导）
+1. 打开 `http://host:3000/admin`，用 `ADMIN_API_KEY` 登录（未设置时出现首次设置向导，需粘贴启动日志里的 setup token）
 2. 添加 upstream（名称、协议、Base URL），配置 key，拉取并勾选启用模型
 3. 创建虚拟 key，按下表配置客户端
 
@@ -112,7 +112,7 @@ docker compose up -d
 | [docs/architecture.md](./docs/architecture.md) | 架构图、请求路径、记账链路、多实例同步拓扑 |
 | [docs/screenshots.md](./docs/screenshots.md) | 截图：Dashboard、用量趋势、Records、移动端 |
 | [docs/development.md](./docs/development.md) | 本地开发与测试、API 概览、环境变量 |
-| [docs/security.md](./docs/security.md) | 首次设置 fail-open、HTTPS、密钥卫生、忘记 key 恢复 |
+| [docs/security.md](./docs/security.md) | 首次设置 bootstrap token、HTTPS、密钥卫生、忘记 key 恢复 |
 | [docs/agents/](./docs/agents/) | 改代码必读的开发约定（schema / API / 代理 / 同步 / 统计口径 / 测试） |
 
 ## License

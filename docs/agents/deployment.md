@@ -43,7 +43,8 @@ SQLITE_DATABASE_PATH="./data/token-tracker.db"
 # AI Gateway 主密钥（生产必需；npm run dev 缺失时自动生成到 <db 目录>/.gateway-secret）
 GATEWAY_SECRET=""                   # AES-256-GCM 32 字节（hex/base64）；openssl rand -hex 32
 
-# 可选：bootstrap（未配置且 DB 无 key 时 Web 端出现首次设置向导）
+# 可选：bootstrap（未配置且 DB 无 key 时 Web 端出现首次设置向导，
+# 且需粘贴启动日志打印的一次性 setup token st-<32hex>，重启换新）
 # ADMIN_API_KEY="..."               # 可设置多个，逗号分隔；旧名 API_KEYS 兼容（deprecated）
 #                                   # 强度仅提示；个人/家庭部署允许弱 key，生产建议 >=16 字符且 >=2 类字符
 #                                   # 且不会重新打开首次设置向导（fail-closed）
@@ -51,12 +52,15 @@ GATEWAY_SECRET=""                   # AES-256-GCM 32 字节（hex/base64）；op
 # 可选：也可在 admin panel Security/Display tab 配置（面板优先，env 仅 fallback）
 SESSION_TOKEN_TTL_HOURS=24          # 会话 token 有效期（小时），默认 24，滑动续期；只影响新签发 token
 
-# 安全：默认 false（fail-closed）。仅当前置反代已设置 X-Real-IP 并覆盖客户端 XFF 时设为 true。
-# false 时登录/设置限流用全局桶（防 XFF 伪造绕过限流），审计 IP 记为 unknown；
-# true 时恢复精确 IP 限流（取 x-real-ip，回退 XFF 末位）。反代需配：
+# 安全：默认 false（fail-closed）：以 socket 对端地址做限流桶，忽略客户端可控头
+#（反代默认透传客户端自带的 XFF/X-Real-IP，不自动采信）。代价是同机反代下所有客户端
+# 共用一个桶，可被刷满锁登录窗口（DoS，无法爆破）。
+# 设为 true 才有精确 IP 限流；前提是反代覆盖了这两个头：
 #   proxy_set_header X-Real-IP $remote_addr;
 #   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-TRUSTED_PROXY=false
+TRUSTED_PROXY=false                 # 设为 true（或 1）开启精确 IP 限流
+# 公开用量快照 /api/cli：默认关闭（403）；需要 CLI 小组件时设 1（或 true）
+# PUBLIC_CLI_ENABLED=1
 
 # 可选：进阶（代码保留 env 支持，不在 .env.example 中）
 API_CACHE_TTL_MS=10000              # SELECT 缓存 TTL（毫秒），默认 10000，0 关闭
@@ -133,7 +137,7 @@ docker run -d \
 
 1. `Verify tag ancestry`：只接受 `^vX.Y.Z$`（commit 必须落在 `origin/main` 历史内）与 `^vX.Y.Z-<prerelease>$`（pre-release 字符集 `[0-9A-Za-z.-]+`，commit 必须落在 `origin/main` 或 `origin/dev` 历史内）；其它命名直接失败，因此不会进 `latest`——`latest` 只由不含 `-` 的纯 `vX.Y.Z` 打。
 2. `Build image`：`load: true` + `push: false`，镜像只进 runner 本地。
-3. `Smoke test image`：用每次随机生成的临时测试密钥起容器（`openssl rand`，临时容器 + 空库、用完即弃，仓库里不留任何形似凭证的字面量），轮询 `http://127.0.0.1:3000/api/cli`（会真实建库并跑一次聚合查询），失败则 job 红且不推送任何标签。
+3. `Smoke test image`：用每次随机生成的临时测试密钥起容器（`openssl rand`，临时容器 + 空库、用完即弃，仓库里不留任何形似凭证的字面量），并带 `-e PUBLIC_CLI_ENABLED=1`（`/api/cli` 默认 403，不带该 env 轮询必红），轮询 `http://127.0.0.1:3000/api/cli`（会真实建库并跑一次聚合查询），失败则 job 红且不推送任何标签。
 4. `Push image`：先推不可变标签（版本号、short-sha），最后推浮动标签。
 
 构建时 CI 传 `--build-arg APP_VERSION=${{ github.ref_name }}`（tag 构建即 `v1.3.0`），Dockerfile builder 阶段

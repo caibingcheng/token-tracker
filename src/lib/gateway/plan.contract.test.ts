@@ -49,6 +49,8 @@ interface FixtureOpts {
   givenUp?: number[];
   classifier?: { routeId: number | null };
   responseOwners?: Record<string, number>;
+  // 模拟装配漏接 lookupResponseOwner（两侧 deps 都不提供该 dep）
+  noOwnerLookup?: boolean;
   quotaUsage?: QuotaUsage;
   response?: (ctx: { upstreamId: number; keyId: number; attempt: number; url: string }) => Response;
   seed?: (fx: Fixture) => void;
@@ -67,6 +69,7 @@ interface Fixture {
   marks: string[];
   bindings: Map<string, SessionBinding>;
   responseOwners: Record<string, number>;
+  ownerLookupMissing: boolean;
   quotaUsage: QuotaUsage;
   response: (ctx: { upstreamId: number; keyId: number; attempt: number; url: string }) => Response;
   keyIndex: Map<string, { upstreamId: number; keyId: number }>;
@@ -145,6 +148,7 @@ function mkFixture(opts: FixtureOpts): Fixture {
     marks: [],
     bindings: new Map(),
     responseOwners: opts.responseOwners ?? {},
+    ownerLookupMissing: opts.noOwnerLookup === true,
     quotaUsage: opts.quotaUsage ?? { rpm: 0, tpm: 0, dailyTokens: 0, monthlyTokens: 0 },
     response:
       opts.response ??
@@ -312,7 +316,9 @@ async function runOracle(fx: Fixture, sc: Scenario): Promise<OracleResult> {
       else usages.push(meta);
     },
     onComplete: async () => {},
-    lookupResponseOwner: async (responseId: string) => fx.responseOwners[responseId] ?? null,
+    lookupResponseOwner: fx.ownerLookupMissing
+      ? undefined
+      : async (responseId: string) => fx.responseOwners[responseId] ?? null,
     log: () => {},
   };
 
@@ -391,7 +397,9 @@ async function runPlan(fx: Fixture, sc: Scenario): Promise<PlanRun> {
       : undefined,
     session: sessionOf(fx),
     health: healthOf(fx),
-    lookupResponseOwner: async (responseId: string) => fx.responseOwners[responseId] ?? null,
+    lookupResponseOwner: fx.ownerLookupMissing
+      ? undefined
+      : async (responseId: string) => fx.responseOwners[responseId] ?? null,
     quota: { loadUsage: async () => fx.quotaUsage },
     onClassifierUsage: async (meta: RecordUsageMeta) => {
       classifierUsages.push(meta);
@@ -745,6 +753,7 @@ describe("buildPlan 契约（oracle = proxy.ts 的链组装）", () => {
     const opts: FixtureOpts = {
       upstreams: [up(1, []), up(2, []), up(3, [], { protocol: "anthropic" }), up(4, [])],
       response: notFound,
+      responseOwners: { resp_abc: VK_ID },
     };
     const sc: Scenario = { path: "/v1/responses/resp_abc/input_items?limit=2", body: {} };
     const { oracle, plan, oracleFixture } = await runPair(opts, sc);
@@ -772,7 +781,10 @@ describe("buildPlan 契约（oracle = proxy.ts 的链组装）", () => {
   });
 
   it("responses-subresource：429/5xx 保留最后业务响应；全 givenUp → 502", async () => {
-    const broken: FixtureOpts = { upstreams: [up(1, []), up(2, [])] }; // 默认 500
+    const broken: FixtureOpts = {
+      upstreams: [up(1, []), up(2, [])], // 默认 500
+      responseOwners: { resp_abc: VK_ID },
+    };
     const a = await runPair(broken, { path: "/v1/responses/resp_abc", body: {} });
     expectPlanMatchesOracle(a.plan, a.oracle);
     expect(a.oracle.status).toBe(500);
@@ -785,6 +797,7 @@ describe("buildPlan 契约（oracle = proxy.ts 的链组装）", () => {
       upstreams: [up(1, []), up(2, []), up(3, [])],
       unhealthy: [1, 2, 3],
       givenUp: [3],
+      responseOwners: { resp_abc: VK_ID },
     };
     const b = await runPair(allDown, { path: "/v1/responses/resp_abc", body: {} });
     expectPlanMatchesOracle(b.plan, b.oracle);
@@ -802,6 +815,19 @@ describe("buildPlan 契约（oracle = proxy.ts 的链组装）", () => {
     });
     expectPlanError(plan, oracle, 403, "forbidden");
     expect(oracle.attempts).toEqual([]); // 两侧都不发上游请求
+
+    // fail-closed：无映射（未知/存量 id）同样 403，两侧口径一致
+    const unbound = await runPair({ upstreams: [up(1, [])] }, { path: "/v1/responses/resp_unbound", body: {} });
+    expectPlanError(unbound.plan, unbound.oracle, 403, "forbidden");
+    expect(unbound.oracle.attempts).toEqual([]);
+
+    // 归属查询 dep 缺失（装配漏接）同样 403，两侧都不静默跳过校验
+    const noDep = await runPair(
+      { upstreams: [up(1, [])], noOwnerLookup: true },
+      { path: "/v1/responses/resp_unbound", body: {} }
+    );
+    expectPlanError(noDep.plan, noDep.oracle, 403, "forbidden");
+    expect(noDep.oracle.attempts).toEqual([]);
   });
 
   it("models 模式：快照 = 非通配 enabled_models ∪ enabled 命名路由名，再按 vk allowlist 过滤", async () => {

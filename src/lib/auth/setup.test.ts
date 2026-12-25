@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync } from "fs";
 import { closeDb } from "@/lib/db";
 import { tmpdir } from "os";
@@ -7,6 +7,10 @@ import {
   canRunSetup,
   runSetup,
   checkSetupRateLimit,
+  getSetupToken,
+  verifySetupToken,
+  announceSetupTokenIfNeeded,
+  SetupTokenError,
 } from "./setup";
 import {
   getLoginKeyStrength,
@@ -71,7 +75,7 @@ describe("canRunSetup 闸门四状态", () => {
     process.env.ADMIN_API_KEY = "env-key-123456";
     expect(await canRunSetup()).toBe(false);
     expect(
-      await runSetup("another-key-123456").catch((e) => e.constructor.name)
+      await runSetup("another-key-123456", "st-any").catch((e) => e.constructor.name)
     ).toBe("SetupNotAllowedError");
   });
 
@@ -87,7 +91,7 @@ describe("canRunSetup 闸门四状态", () => {
 
   it("状态3: DB 无 key + env 无 key → true，runSetup 成功", async () => {
     expect(await canRunSetup()).toBe(true);
-    const token = await runSetup("fresh-setup-key-123456");
+    const token = await runSetup("fresh-setup-key-123456", getSetupToken());
     expect(token).toBeTruthy();
     const payload = verifySessionToken(token);
     expect(payload).not.toBeNull();
@@ -103,10 +107,67 @@ describe("canRunSetup 闸门四状态", () => {
   });
 });
 
+describe("一次性 bootstrap token（防未初始化实例被抢注）", () => {
+  it("token 形如 st-<32 hex>，且进程内稳定", () => {
+    const token = getSetupToken();
+    expect(token).toMatch(/^st-[a-f0-9]{32}$/);
+    expect(getSetupToken()).toBe(token);
+  });
+
+  it("verifySetupToken：空/非字符串/错值 false，正确值 true", () => {
+    const token = getSetupToken();
+    expect(verifySetupToken("")).toBe(false);
+    expect(verifySetupToken(null)).toBe(false);
+    expect(verifySetupToken(undefined)).toBe(false);
+    expect(verifySetupToken("st-wrong")).toBe(false);
+    expect(verifySetupToken(` ${token} `)).toBe(true);
+  });
+
+  it("已初始化实例 + 错 token → 先报 SetupNotAllowedError（不产生 token 有效性 oracle）", async () => {
+    process.env.ADMIN_API_KEY = "env-key-123456";
+    await expect(runSetup("any-key-123456", "st-bad")).rejects.toMatchObject({
+      name: "SetupNotAllowedError",
+    });
+    expect(await getAdminApiKey()).toBeNull();
+  });
+
+  it("announceSetupTokenIfNeeded：未初始化实例把 st-<32hex> 打到启动日志", async () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await announceSetupTokenIfNeeded();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(String(spy.mock.calls[0][0])).toContain(getSetupToken());
+      expect(String(spy.mock.calls[0][0])).toMatch(/st-[a-f0-9]{32}/);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("announceSetupTokenIfNeeded：已配置实例不打印 token", async () => {
+    process.env.ADMIN_API_KEY = "env-key-123456";
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await announceSetupTokenIfNeeded();
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("缺/错 token → SetupTokenError，不写 key 不签会话", async () => {
+    await expect(runSetup("no-token-key-123456", "")).rejects.toBeInstanceOf(SetupTokenError);
+    await expect(runSetup("bad-token-key-123456", "st-bad")).rejects.toBeInstanceOf(
+      SetupTokenError
+    );
+    expect(await getAdminApiKey()).toBeNull();
+    expect(await canRunSetup()).toBe(true);
+  });
+});
+
 describe("runSetup 写入与并发安全", () => {
   it("写入后可解密出 key，token_epoch 为 1，token keyId 匹配", async () => {
     const key = "write-check-key-123456";
-    const token = await runSetup(key);
+    const token = await runSetup(key, getSetupToken());
     const payload = verifySessionToken(token)!;
     expect(payload.epoch).toBe(1);
     expect(payload.keyId).toBe(keyFingerprint(key));
@@ -118,15 +179,15 @@ describe("runSetup 写入与并发安全", () => {
     const { setAdminApiKey } = await import("./settings");
     await setAdminApiKey("pre-existing-key-123456");
     expect(await canRunSetup()).toBe(false);
-    await expect(runSetup("concurrent-key-123456")).rejects.toThrow(
+    await expect(runSetup("concurrent-key-123456", getSetupToken())).rejects.toThrow(
       "Setup is not allowed"
     );
   });
 
   it("并发双 runSetup：仅一个成功", async () => {
     const results = await Promise.allSettled([
-      runSetup("race-key-A-123456"),
-      runSetup("race-key-B-123456"),
+      runSetup("race-key-A-123456", getSetupToken()),
+      runSetup("race-key-B-123456", getSetupToken()),
     ]);
     const fulfilled = results.filter((r) => r.status === "fulfilled");
     const rejected = results.filter((r) => r.status === "rejected");
@@ -145,7 +206,7 @@ describe("弱 key 仅提示 + env 闸门", () => {
   it.each(["short", "1234567890123456", "abcdefghijklmnop"])(
     "runSetup 接受弱 key %s 并正常签发会话",
     async (weak) => {
-      const token = await runSetup(weak);
+      const token = await runSetup(weak, getSetupToken());
       expect(verifySessionToken(token)).not.toBeNull();
       expect(await getAdminApiKey()).toBe(weak);
       expect(await canRunSetup()).toBe(false);
@@ -158,7 +219,7 @@ describe("弱 key 仅提示 + env 闸门", () => {
     expect(getEnvAdminKeysConfigured()).toEqual(["weakkey"]);
     expect(getEnvAdminKeys()).toEqual(["weakkey"]);
     expect(await canRunSetup()).toBe(false);
-    await expect(runSetup("Strong-Admin-Key-9f3a")).rejects.toMatchObject({
+    await expect(runSetup("Strong-Admin-Key-9f3a", getSetupToken())).rejects.toMatchObject({
       name: "SetupNotAllowedError",
     });
     expect(await getAdminApiKey()).toBeNull();

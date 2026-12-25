@@ -40,16 +40,26 @@ export function isLoopbackAddress(addr: string | null): boolean {
   return false;
 }
 
-// 可信模式：优先 x-real-ip（反代设置），回退 XFF 最后一项
+// 反代写入的真实 IP：优先 x-real-ip，回退 XFF 最后一项
 // （$proxy_add_x_forwarded_for 追加的真实 IP 在末位，客户端伪造项在首项）。
-// 未开可信模式：socket 对端地址（不可伪造）；取不到才返回 null（调用方退化为全局桶）。
-export function resolveClientIp(request: Request): string | null {
-  if (!isTrustedProxy()) return getPeerAddress(request);
+function forwardedClientIp(request: Request): string | null {
   return (
     request.headers.get("x-real-ip")?.trim() ||
     request.headers.get("x-forwarded-for")?.split(",").pop()?.trim() ||
     null
   );
+}
+
+// 可信模式（TRUSTED_PROXY=true）：以反代 header 为准（部署者显式声明反代覆盖了这两个头）。
+// 未开可信模式：socket 对端地址（不可伪造）；取不到才返回 null（调用方退化为全局桶）。
+// 刻意不按「对端是 loopback 就采信 header」自动放开：反代默认会透传客户端自己带的
+// X-Real-IP / X-Forwarded-For（nginx 不配 proxy_set_header 时两个都不写），自动采信等于
+// 把限流桶交给攻击者轮换（每请求换一个 IP 就绕过限流）。同机反代要精确 IP 限流就把
+// TRUSTED_PROXY=true 显式打开，并确认反代覆盖了 X-Real-IP / X-Forwarded-For。
+// 代价：未开可信模式时所有客户端共用一个桶，可被外部刷满锁死登录窗口（DoS，但无法爆破）。
+export function resolveClientIp(request: Request): string | null {
+  if (!isTrustedProxy()) return getPeerAddress(request);
+  return forwardedClientIp(request);
 }
 
 // 限流桶 key：可信 IP / socket 对端地址 / 全局桶（均不可伪造）

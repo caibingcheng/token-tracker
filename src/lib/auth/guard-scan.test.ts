@@ -23,13 +23,14 @@ describe("withAuth static scan (防漏保障第三层)", () => {
   const exempt = new Set([
     // 登录接口：携带原始 API key，不走会话 token 认证
     "src/routes/api/auth/login/route.ts",
-    // 首次设置向导：fail-open 闸门自校验（DB 无 key AND env 无 key 才放行），
-    // 未配置 key 时无法签发会话 token，只能走 setup 自身闸门
+    // 首次设置向导：闸门自校验（DB 无 key AND env 无 key）+ 一次性 bootstrap token
+    // （启动日志打印的 st-<32hex>，见 lib/auth/setup.ts）；未配置 key 时无法签发会话 token
     "src/routes/api/auth/setup/route.ts",
     // 登出：无状态会话删 cookie 即结束，不要求携带有效 token（带了也可能刚过期）
     "src/routes/api/auth/logout/route.ts",
-    // 公开用量快照：只返回全时段聚合 summary + today，无 provider/model/agent 维度；
-    // 唯一参数 tzOffset，进程内 60s 快照限流，TTL 内不读库（见 route.ts 注释 + docs/agents/api-routes.md）
+    // 公开用量快照：**默认关闭**（env PUBLIC_CLI_ENABLED=1 才开启，否则 403 不读库）；
+    // 开启后只返回全时段聚合 summary + today，无 provider/model/agent 维度；
+    // 唯一参数 tzOffset，进程内 60s 快照限流（见 route.ts 注释 + docs/agents/api-routes.md）
     "src/routes/api/cli/route.ts",
     // relay 配对：公开端点（无凭证），靠 8 位码 TTL + 限流 + clientSecret 自校验；
     // 码在 pair/start 时就绑死了 fingerprint + publicKey，单拿码换不到 token

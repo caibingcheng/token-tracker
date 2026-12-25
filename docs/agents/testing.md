@@ -36,7 +36,7 @@
   - `src/lib/gateway/url-guard`：上游 baseUrl SSRF 防护（环回/私有/链路本地/元数据 IP 拒绝、DNS 解析后分类、ALLOW_PRIVATE_UPSTREAMS 逃生开关）+ **十六进制 IPv4-mapped IPv6**（`::ffff:7f00:1` / `::ffff:a00:1` / 全展开 / IPv4-compatible / NAT64）+ **URL 方括号 hostname**（`[::1]` 不当域名走 DNS）+ **公网 HTTP/HTTPS 兼容 / 环回私网例外** + `expandIpv6`/`extractEmbeddedIpv4`/`isLoopbackHost`/`isBlockedOutboundIp` 基础正确性
   - `src/lib/gateway/outbound-guard`（**连接时 SSRF**）：`createGuardedLookup` 对公网地址放行、对 rebinding 回环地址抛 `ERR_BLOCKED_OUTBOUND_ADDRESS`、`all:true` 多地址任一私网即拒、解析错误/空结果传播 `ENOTFOUND`、`ALLOW_PRIVATE_UPSTREAMS=true` 放行；`getOutboundDispatcher` 无 proxyUrl 返回共享受保护 Agent（`getDirectDispatcher`）、有 proxyUrl 返回 `ProxyAgent`
   - `src/lib/gateway/url-utils`：`joinUrlPath` 前缀去重 + `sanitizePathSegments` `..` 段净化（逃逸返回 null）
-  - `src/lib/net/client-ip`：限流 IP 可信源（TRUSTED_PROXY 开关、XFF 伪造防护）+ **socket 对端地址**（内部 header `x-internal-remote-addr`、`isLoopbackAddress` 认 127.x/::1/IPv4-mapped（供 `local-bypass` 判定）、未开可信反代时以对端地址做桶）；`src/server/dispatch.test` 钉住对端地址写入与客户端同名 header 被覆盖
+  - `src/lib/net/client-ip`：限流 IP 可信源（TRUSTED_PROXY 开关、XFF 伪造防护）+ **socket 对端地址**（内部 header `x-internal-remote-addr`、`isLoopbackAddress` 认 127.x/::1/IPv4-mapped（供 `local-bypass` 判定）、未开可信反代时以对端地址做桶且 loopback 对端也不采信客户端 header）；`src/server/dispatch.test` 钉住对端地址写入与客户端同名 header 被覆盖
   - `src/lib/auth/totp-lock`：TOTP 失败计数 + 指数锁定（settings 表持久化，防重启清零）
   - `src/lib/auth/totp-replay`：TOTP 重放防护（`totp_last_counter` 存 `{secretHash, counter}`，同一 secret 只接受 counter 严格递增的码；**三态 `ok|replay|invalid`**：路由侧只对 invalid 计 `recordTotpFailure()`，replay 与 invalid 响应完全一致（不产生 oracle）；**全局 promise 链串行化**读-判-写，并发同码恰一个 ok；用例：`totp-replay.test.ts`（三态/时钟回拨/换绑重新起算/并发串行）+ `totp/route.test` 的「重放 400 且不计失败次数、错码照常计数」）
   - `src/lib/stats-query`：静态断言聚合口径（Total Input = `SUM(input_tokens) + SUM(cache_read)`；防止 totalInput 回退为纯 `SUM(input_tokens)` 或 totalInputUncached 再次减去 `cache_read`）+ 日期过滤必须直比较（sargable，防 strftime 套列导致索引失效）+ **agent 维度静态断言**（不再按 `agent` 列过滤、`user_agent IN (uas)` / `IS NULL` 条件）
@@ -65,10 +65,10 @@
   - `src/lib/gateway/response-rewriter`：响应体模型名改写
   - `src/lib/models-dev/snapshot`：快照拉取/缓存/消毒、**3xx 不跟随（`redirect: manual`）+ 受保护直连 dispatcher 注入 + 响应体 20MB 流式封顶**（`fetchModelsDevData` 默认实现是 `outboundFetch`，测试用 `setOutboundFetchImpl()` 注入）
   - `src/lib/auth/guard.test`：`resolveActiveKeyId`（新格式放行 / legacy 升级换发 / 未知 401）+ `withAuth` 静默轮换（legacy token 经 `X-Session-Token` 换新 keyId、换发后不再续期、不越过 epoch 吊销）
-  - `src/lib/auth/setup`：首次设置向导闸门（canRunSetup 双条件 + runSetup 事务 re-check）+ **弱 key 仅提示**（runSetup 接受弱 key 并签发会话）+ **弱 env 可登录但 setup 仍关闭**（`getEnvAdminKeysConfigured()` 与 `getEnvAdminKeys()` 都保留弱 key）
+  - `src/lib/auth/setup`：首次设置向导闸门（canRunSetup 双条件 + runSetup 事务 re-check）+ 一次性 bootstrap token（格式/校验/错缺拒绝）+ **弱 key 仅提示**（runSetup 接受弱 key 并签发会话）+ **弱 env 可登录但 setup 仍关闭**（`getEnvAdminKeysConfigured()` 与 `getEnvAdminKeys()` 都保留弱 key）
   - `src/lib/auth/request-body`：认证端点 body 上限（content-length 声明超限直接拒、chunked 边读边累计超限、合法 JSON/坏 JSON/空 body、非对象归一 `{}`、自定义 limit）
   - `src/routes/api/auth/login/route.test`：401/400 语义 + **限流先于读 body**（缺 key/坏 JSON/超大 body 均计数，第 11 次 429，成功登录清零）+ 弱/强 env key 均可登录 / DB key 优先
-  - `src/routes/api/auth/setup/route.test`：弱 key 200 且正常写库、弱 env key 已配置时 403、413/400、限流顺序
+  - `src/routes/api/auth/setup/route.test`：弱 key 200 且正常写库、弱 env key 已配置时 403、缺/错 setup token → 403 不写库、413/400、限流顺序
   - `src/routes/api/admin/auth/api-key/route.test`：401、弱/强新 key 均落库 + token_epoch+1
   - `src/lib/client/api-client`：会话 token 只写 **sessionStorage**（localStorage 不写不读）、apiLogin 落 token、apiFetch 带 `X-API-Key` 与滑动续期回写、401 清空 token
   - `src/lib/auth/recovery-codes`（**原子消费**）：并发复用同一码只成功一次（含归一化等价写法）、并发不同码互不干扰、落库标记不可复活

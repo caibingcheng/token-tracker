@@ -118,6 +118,7 @@ jobs:
             -p 127.0.0.1:3000:3000 \
             -e GATEWAY_SECRET="$(openssl rand -hex 32)" \
             -e ADMIN_API_KEY="$(openssl rand -hex 16)" \
+            -e PUBLIC_CLI_ENABLED=1 \
             -e SQLITE_DATABASE_PATH=/tmp/token-tracker.db \
             "$image"
           ok=0

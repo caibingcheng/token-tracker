@@ -634,9 +634,13 @@ async function buildSubresourcePlan(
   const { virtualKey } = input;
   const { pathname, query } = splitPlanPath(input.path);
   const responseId = pathname.slice("/v1/responses/".length).split("/")[0] ?? "";
-  if (responseId && deps.lookupResponseOwner) {
-    const owner = await deps.lookupResponseOwner(responseId);
-    if (owner !== null && owner !== virtualKey.id) {
+  if (responseId) {
+    // fail-closed：dep 缺失与无映射同样 403（与直连 proxy.ts 同文案同口径，见 plan.contract.test.ts）
+    const owner = deps.lookupResponseOwner ? await deps.lookupResponseOwner(responseId) : null;
+    if (owner === null) {
+      return planError(403, "forbidden", "Response binding not found (unknown or expired response id)");
+    }
+    if (owner !== virtualKey.id) {
       return planError(403, "forbidden", "Response belongs to another virtual key");
     }
   }

@@ -3,6 +3,7 @@ import {
   canRunSetup,
   runSetup,
   SetupNotAllowedError,
+  SetupTokenError,
   checkSetupRateLimit,
 } from "@/lib/auth/setup";
 import { recordAuditLog, extractClientInfo } from "@/lib/admin/audit";
@@ -57,9 +58,12 @@ export async function POST(request: NextRequest) {
   if (!apiKey) {
     return NextResponse.json({ success: false, error: "Missing apiKey" }, { status: 400 });
   }
+  // 一次性 bootstrap token（启动日志打印，见 lib/auth/setup.ts）：未初始化的实例不再
+  // 对外网裸奔 —— 没有 token 的人拿不到 admin key 也签不出会话
+  const setupToken = typeof body.setupToken === "string" ? body.setupToken : "";
 
   try {
-    const token = await runSetup(apiKey);
+    const token = await runSetup(apiKey, setupToken);
     const { ip: auditIp, userAgent } = extractClientInfo(request);
     await recordAuditLog({
       action: "setup_admin_key",
@@ -84,6 +88,12 @@ export async function POST(request: NextRequest) {
     if (err instanceof SetupNotAllowedError) {
       return NextResponse.json(
         { success: false, error: "Setup is no longer allowed" },
+        { status: 403 }
+      );
+    }
+    if (err instanceof SetupTokenError) {
+      return NextResponse.json(
+        { success: false, error: "Invalid setup token" },
         { status: 403 }
       );
     }

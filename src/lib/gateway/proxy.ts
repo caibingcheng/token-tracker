@@ -41,10 +41,49 @@ import { getOutboundDispatcher } from "./proxy-dispatcher";
 import { outboundFetch } from "./outbound-fetch";
 import { parseClassifierModels } from "./classifier/types";
 import type { ClassifierKind, ClassifierModelEntry, ClassifierUsage } from "./classifier/types";
+import { getRateLimitKey } from "@/lib/net/client-ip";
 
 export const MAX_RETRY = 2; // 每个 key 内最多尝试次数
 const NON_STREAMING_TIMEOUT_MS = 60_000;
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 流式空闲超时默认 30min（面板可调）
+
+// vk 认证失败限流：无效/吊销 vk 会触发 resolveVirtualKey 的全表解密，不限流时可被
+// 匿名请求放大成 CPU DoS。只对失败计数（合法流量不受影响），按限流 IP 桶
+// （与 auth 端点同口径，见 lib/net/client-ip.ts）。
+const AUTH_FAILURE_WINDOW_MS = 60_000;
+const AUTH_FAILURE_MAX = 60;
+const authFailureBuckets = new Map<string, number[]>();
+let authFailureSweep = 0;
+
+function isAuthFailureLimited(key: string, now: number = Date.now()): boolean {
+  authFailureSweep++;
+  if (authFailureSweep % 64 === 0) {
+    authFailureBuckets.forEach((ts, k) => {
+      if (ts.length === 0 || now - ts[ts.length - 1]! >= AUTH_FAILURE_WINDOW_MS) {
+        authFailureBuckets.delete(k);
+      }
+    });
+  }
+  // 热路径短路：无桶直接放行（不分配、不写回空数组）
+  const bucket = authFailureBuckets.get(key);
+  if (!bucket || bucket.length === 0) return false;
+  const ts = bucket.filter((t) => now - t < AUTH_FAILURE_WINDOW_MS);
+  if (ts.length === 0) return false;
+  if (ts.length !== bucket.length) authFailureBuckets.set(key, ts);
+  return ts.length >= AUTH_FAILURE_MAX;
+}
+
+function noteAuthFailure(key: string, now: number = Date.now()): void {
+  const ts = (authFailureBuckets.get(key) ?? []).filter((t) => now - t < AUTH_FAILURE_WINDOW_MS);
+  ts.push(now);
+  authFailureBuckets.set(key, ts);
+}
+
+// 仅供测试：清空认证失败计数
+export function resetAuthFailureLimiter(): void {
+  authFailureBuckets.clear();
+  authFailureSweep = 0;
+}
 
 // 请求体上限：默认 32MB（覆盖多图 base64 场景，base64 膨胀 33%），env GATEWAY_MAX_BODY_MB 可调
 const DEFAULT_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
@@ -214,7 +253,7 @@ export interface ProxyDeps {
   onComplete?: (meta: { virtualKeyId: number }) => Promise<void>;
   // responses create 成功后的 response id 归属记录（可选；缺省则不记录，子路径不校验）
   onResponseCreated?: (responseId: string, virtualKeyId: number) => Promise<void>;
-  // response id 归属查询（可选；返回 null = 无映射 → 放行）
+  // response id 归属查询（可选；返回 null = 无映射；dep 缺失与 null 同口径 → 403 fail-closed）
   lookupResponseOwner?: (responseId: string) => Promise<number | null>;
   // 流式空闲超时（毫秒，可选；缺省 DEFAULT_STREAM_IDLE_TIMEOUT_MS）
   resolveStreamIdleTimeoutMs?: () => Promise<number>;
@@ -358,7 +397,13 @@ async function handleProxyRequestInner(
   const userAgent = rawUA && rawUA.trim() !== "" ? rawUA.slice(0, 512) : null;
   const clientSessionId = extractSessionId(request.headers);
 
+  // 失败限流在解密之前（避免匿名请求用全表解密放大 CPU）；只记失败，合法流量不计入
+  const authFailureKey = `vk-auth:${getRateLimitKey(request)}`;
+  if (isAuthFailureLimited(authFailureKey)) {
+    return proxyError(429, "Too many failed authentication attempts", "rate_limited");
+  }
   if (!token) {
+    noteAuthFailure(authFailureKey);
     return proxyError(401, "Missing virtual key", "authentication_error");
   }
 
@@ -372,6 +417,7 @@ async function handleProxyRequestInner(
     throw err;
   }
   if (!virtualKey || !virtualKey.enabled) {
+    noteAuthFailure(authFailureKey);
     return proxyError(401, "Invalid or revoked virtual key", "authentication_error");
   }
 
@@ -1305,19 +1351,23 @@ async function handleSubresourcePassthroughInner(
   // let：配额 in-flight 预留要包一层 onComplete（释放钩子），见下方配额检查
   let deps = opts.deps;
 
-  // 归属校验：response id → 创建它的 vk。映射存在且不一致 → 403（防跨 vk
-  // retrieve/取消别人的 response）。映射不存在（升级前的存量 id / 上游侧创建 /
-  // 流式未捕获到 id）→ 放行：刻意的过渡期 fail-open，否则升级后旧 id 全部不可用。
+  // 归属校验：response id → 创建它的 vk。映射必须存在且一致才放行（fail-closed）：
+  // 无映射 = 未知来源 id（存量 / 上游侧创建 / 流式未捕获）同样 403 —— 过渡期 fail-open
+  // 会让任一 vk 读到别人的 response。归属查询 dep 缺失同样按无映射 403（不静默跳过校验）。
   // id 取 /v1/responses/ 之后的第一段（子路径 input_items/output_items 同口径）
   const responseId = path.slice("/v1/responses/".length).split("/")[0] ?? "";
-  if (responseId && deps.lookupResponseOwner) {
-    const owner = await deps.lookupResponseOwner(responseId);
-    if (owner !== null && owner !== virtualKey.id) {
+  if (responseId) {
+    const owner = deps.lookupResponseOwner ? await deps.lookupResponseOwner(responseId) : null;
+    if (owner === null) {
+      // 无映射：未知 id / 绑定已过 30 天 TTL 被剪 / 流式 id 未捕获 —— 文案与「属于他人」区分
       return proxyError(
         403,
-        "Response belongs to another virtual key",
+        "Response binding not found (unknown or expired response id)",
         "forbidden"
       );
+    }
+    if (owner !== virtualKey.id) {
+      return proxyError(403, "Response belongs to another virtual key", "forbidden");
     }
   }
 
