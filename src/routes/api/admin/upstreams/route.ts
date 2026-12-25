@@ -42,6 +42,12 @@ import {
 } from "@/lib/gateway/classifier/types";
 import { healthTracker, decryptProxyUrl } from "@/lib/gateway/proxy-deps";
 import { recordAuditLog, extractClientInfo } from "@/lib/admin/audit";
+import {
+  listAllBindings,
+  listSealCountsByUpstream,
+  resolveBindableDevices,
+  setBindings,
+} from "@/lib/device/upstream-bindings";
 import { isReservedRemoteName, REMOTE_NAME_PREFIX } from "@/lib/ingest/validate";
 
 const REMOTE_PREFIX_LABEL = REMOTE_NAME_PREFIX.slice(0, -1);
@@ -73,10 +79,25 @@ export const GET = withAuth(async () => {
     for (const row of activeKeyCounts) {
       activeCountMap.set(row.upstreamId, row.count);
     }
+    const [bindingsByUpstream, sealCountByUpstream] = await Promise.all([
+      listAllBindings(),
+      listSealCountsByUpstream(),
+    ]);
 
     const data = [];
     for (const row of rows) {
       const proxyUrl = decryptProxyUrl(row.proxyUrlEncrypted);
+      const deviceOnly = row.deviceOnly === 1;
+      const boundDevices = (bindingsByUpstream.get(row.id) ?? []).map((d) => ({
+        id: d.id,
+        name: d.name,
+        fingerprint: d.fingerprint,
+        revoked: d.revokedAt !== null,
+      }));
+      const keyCount = countMap.get(row.id) || 0;
+      const unrecoverable =
+        deviceOnly &&
+        (boundDevices.length === 0 || (keyCount > 0 && (sealCountByUpstream.get(row.id) || 0) === 0));
       data.push({
         id: row.id,
         name: row.name,
@@ -88,18 +109,24 @@ export const GET = withAuth(async () => {
         healthCheckModel: row.healthCheckModel ?? null,
         unhealthy: !(await healthTracker.isHealthy(row.id)),
         modelUnhealthy: await healthTracker.listModelUnhealthy(row.id),
-        // 探活状态（纯内存，重启后 null = 未探测）
-        probe: healthTracker.getProbeStatus(row.id),
-        keyCount: countMap.get(row.id) || 0,
+        // 探活状态（纯内存，重启后 null = 未探测；device-only 不参与探活）
+        probe: deviceOnly ? null : healthTracker.getProbeStatus(row.id),
+        keyCount,
         activeKeyCount: activeCountMap.get(row.id) || 0,
+        deviceOnly,
+        boundDevices,
+        unrecoverable,
         balance: row.balance ?? null,
         balanceUpdatedAt: row.balanceUpdatedAt ?? null,
         balanceFetchMode: row.balanceFetchMode ?? "auto",
-        balanceAutoFetch: balanceAutoFetchOf(
-          normalizeBalanceFetchMode(row.balanceFetchMode),
-          row.baseUrl,
-          row.name
-        ),
+        balanceAutoFetch:
+          deviceOnly
+            ? false
+            : balanceAutoFetchOf(
+                normalizeBalanceFetchMode(row.balanceFetchMode),
+                row.baseUrl,
+                row.name
+              ),
         hasProxy: proxyUrl !== null,
         proxyDisplay: proxyUrl ? sanitizeProxyUrlForDisplay(proxyUrl) : null,
         headerTransforms: parseHeaderTransforms(row.headerTransforms),
@@ -174,6 +201,22 @@ export const POST = withAuth(async (request: NextRequest) => {
       );
     }
     const useProviderIdPrefix = body.useProviderIdPrefix === true;
+
+    if (body.deviceOnly !== undefined && typeof body.deviceOnly !== "boolean") {
+      return NextResponse.json(
+        { success: false, error: "deviceOnly must be a boolean" },
+        { status: 400 }
+      );
+    }
+    const deviceOnly = body.deviceOnly === true;
+    let bindableDevices: { id: number; publicKey: string }[] = [];
+    if (deviceOnly) {
+      const resolved = await resolveBindableDevices(body.deviceIds);
+      if (!resolved.ok) {
+        return NextResponse.json({ success: false, error: resolved.error }, { status: 400 });
+      }
+      bindableDevices = resolved.devices;
+    }
 
     const enabledModels = Array.isArray(body.enabledModels)
       ? body.enabledModels.filter((m) => typeof m === "string")
@@ -270,17 +313,21 @@ export const POST = withAuth(async (request: NextRequest) => {
           enabledModels: JSON.stringify(enabledModels),
           priority,
           enabled: enabled ? 1 : 0,
-          healthCheckModel,
-          balanceFetchMode,
+          healthCheckModel: deviceOnly ? null : healthCheckModel,
+          balanceFetchMode: deviceOnly ? "none" : balanceFetchMode,
           proxyUrlEncrypted,
           headerTransforms: JSON.stringify(normalizeHeaderTransforms(headerTransforms)),
-          probeConfig,
-          modelProbeConfigs,
-          classifierModels,
+          probeConfig: deviceOnly ? null : probeConfig,
+          modelProbeConfigs: deviceOnly ? null : modelProbeConfigs,
+          classifierModels: deviceOnly ? null : classifierModels,
           providerId,
           useProviderIdPrefix: useProviderIdPrefix ? 1 : 0,
+          deviceOnly: deviceOnly ? 1 : 0,
         })
         .returning();
+      if (deviceOnly) {
+        await setBindings(Number(result[0].id), bindableDevices.map((d) => d.id));
+      }
       const { ip, userAgent } = extractClientInfo(request);
       await recordAuditLog({
         action: "upstream_created",
@@ -288,8 +335,14 @@ export const POST = withAuth(async (request: NextRequest) => {
         targetId: result[0].id,
         ip,
         userAgent,
-        // 只记是否存在代理，不回显 proxyUrl（可含凭据）
-        details: { name, protocol, hasProxy: proxyUrlEncrypted !== null },
+        // 只记是否存在代理和绑定设备 id，不回显 proxyUrl（可含凭据）
+        details: {
+          name,
+          protocol,
+          hasProxy: proxyUrlEncrypted !== null,
+          deviceOnly,
+          ...(deviceOnly ? { deviceIds: bindableDevices.map((d) => d.id) } : {}),
+        },
       });
       // best-effort：对新增 model 自动填充官方价（失败静默，不阻塞保存）
       const { autoFillForModels } = await import("@/lib/model-prices-service");

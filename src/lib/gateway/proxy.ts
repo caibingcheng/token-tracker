@@ -202,7 +202,7 @@ export interface ProxyDeps {
   // 上游 key 链（解密后的明文，按配置顺序，已过滤禁用）
   resolveUpstreamKeys: (upstreamId: number) => Promise<string[]>;
   // 加载所有启用的上游（含 enabledModels）
-  loadUpstreams: () => Promise<UpstreamRoute[]>;
+  loadUpstreams: (deviceId?: number | null) => Promise<UpstreamRoute[]>;
   // 加载全部命名路由（可选；未实现则命名路由不生效）
   loadNamedRoutes?: () => Promise<NamedRouteInfo[]>;
   // 加载某条命名路由的目标池（可选；空数组 = 该路由无有效目标）
@@ -714,7 +714,7 @@ async function handleProxyRequestInner(
                 (e) => e.model === route.classifierModel
               ) ?? { model: route.classifierModel, type: "jev-systemone" as const })
             : undefined;
-          if (classifierUpstream && entry) {
+          if (classifierUpstream && entry && !classifierUpstream.deviceOnly) {
             const classifierStart = Date.now();
             const result = await deps.runClassifier({
               upstream: classifierUpstream,

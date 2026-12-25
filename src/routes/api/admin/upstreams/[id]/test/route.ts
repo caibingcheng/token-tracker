@@ -31,6 +31,12 @@ export const POST = withAuth(async (request: NextRequest, ctx: any) => {
     if (!upstream) {
       return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
     }
+    if (upstream.deviceOnly === 1) {
+      return NextResponse.json(
+        { success: false, error: "Device-only provider: host cannot test or access its keys" },
+        { status: 400 }
+      );
+    }
 
     let body: Record<string, unknown> = {};
     try {

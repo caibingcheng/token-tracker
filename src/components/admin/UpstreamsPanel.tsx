@@ -27,6 +27,13 @@ export interface UpstreamProbeStatus {
   givenUp?: boolean; // 已放弃兜底：不再进请求尝试链，只能靠探活/测试/重新启用恢复
 }
 
+export interface UpstreamBoundDevice {
+  id: number;
+  name: string | null;
+  fingerprint: string;
+  revoked: boolean;
+}
+
 export interface UpstreamItem {
   id: number;
   name: string;
@@ -35,6 +42,9 @@ export interface UpstreamItem {
   enabledModels: string[];
   priority: number;
   enabled: boolean;
+  deviceOnly: boolean;
+  boundDevices: UpstreamBoundDevice[];
+  unrecoverable: boolean;
   unhealthy: boolean;
   healthCheckModel: string | null;
   modelUnhealthy: string[];
@@ -109,6 +119,15 @@ interface FormState {
   probeBody: string;
   providerId: string;
   useProviderIdPrefix: boolean;
+  deviceOnly: boolean;
+  deviceIds: number[];
+}
+
+interface DeviceOption {
+  id: number;
+  name: string | null;
+  fingerprint: string;
+  status: string;
 }
 
 const EMPTY_FORM: FormState = {
@@ -124,6 +143,8 @@ const EMPTY_FORM: FormState = {
   probeBody: "",
   providerId: "",
   useProviderIdPrefix: false,
+  deviceOnly: false,
+  deviceIds: [],
 };
 
 interface FormKeyTestResult {
@@ -165,6 +186,7 @@ function deriveProbePreset(path: string, body: string): string {
 
 export default function UpstreamsPanel() {
   const [upstreams, setUpstreams] = useState<UpstreamItem[]>([]);
+  const [devices, setDevices] = useState<DeviceOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -233,6 +255,13 @@ export default function UpstreamsPanel() {
   const editingProxy = editingId ? upstreams.find((u) => u.id === editingId) : null;
   const hasProxyForEditing = editingProxy?.hasProxy ?? false;
   const editingProxyDisplay = editingProxy?.proxyDisplay ?? null;
+  const isDeviceOnlyEditing = editingProxy?.deviceOnly === true;
+  // device-only 已有 keys 时新增绑定设备必须重新输入全部 keys（host 无法解密旧密文）
+  const needsKeyReentry =
+    isDeviceOnlyEditing &&
+    form.deviceIds.some(
+      (id) => !(editingProxy?.boundDevices ?? []).some((bound) => bound.id === id)
+    );
 
   const filteredPresets = useMemo(() => {
     const query = form.name.trim().toLowerCase();
@@ -310,8 +339,21 @@ export default function UpstreamsPanel() {
 
   const loadUpstreams = useCallback(async () => {
     try {
-      const res = await apiFetch("/api/admin/upstreams");
+      const [res, devRes] = await Promise.all([
+        apiFetch("/api/admin/upstreams"),
+        apiFetch("/api/admin/devices"),
+      ]);
       const json = await res.json();
+      try {
+        const devJson = await devRes.json();
+        if (devJson.success) {
+          setDevices(
+            (devJson.data as DeviceOption[]).filter((d) => d.status !== "revoked")
+          );
+        }
+      } catch {
+        // 设备列表拉取失败不阻塞 provider 列表
+      }
       if (json.success) {
         const data = json.data as UpstreamItem[];
         setUpstreams(data);
@@ -336,6 +378,12 @@ export default function UpstreamsPanel() {
     setSaving(true);
     setError(null);
     const proxyUrl = form.proxyUrl.trim();
+    const deviceOnly = form.deviceOnly;
+    if (deviceOnly && !isDeviceOnlyEditing && form.deviceIds.length === 0) {
+      setError("Device-only provider requires selecting at least one existing device");
+      setSaving(false);
+      return;
+    }
     const payload: Record<string, unknown> = {
       name: form.name.trim(),
       protocol: form.protocol,
@@ -345,10 +393,14 @@ export default function UpstreamsPanel() {
         .map((m) => m.trim())
         .filter(Boolean),
       priority: Number(form.priority) || 0,
-      healthCheckModel: form.healthCheckModel.trim() || null,
-      balanceFetchMode: form.balanceFetchMode,
       providerId: form.providerId.trim(),
       useProviderIdPrefix: form.useProviderIdPrefix,
+      ...(deviceOnly
+        ? { deviceOnly: true, deviceIds: form.deviceIds }
+        : {
+            healthCheckModel: form.healthCheckModel.trim() || null,
+            balanceFetchMode: form.balanceFetchMode,
+          }),
     };
     // Proxy URL 写后不可读：编辑态输入为空时省略字段（保持），除非勾选"清除代理"
     if (proxyUrl) {
@@ -358,50 +410,61 @@ export default function UpstreamsPanel() {
     }
     // header transforms 全量替换（前端数组操作后整体提交）
     payload.headerTransforms = formTransforms;
-    // 自定义探活端点：path 为空 = 不配置（回落默认 chat → responses 双风格）；
-    // 编辑态清空 path 则显式下发 null 移除配置
-    const probePath = form.probePath.trim();
-    if (probePath) {
-      let probeBody: unknown;
-      try {
-        probeBody = form.probeBody.trim() === "" ? {} : JSON.parse(form.probeBody);
-      } catch {
-        setError("Probe body is not valid JSON");
-        setSaving(false);
-        return;
+    if (!deviceOnly) {
+      // 自定义探活端点：path 为空 = 不配置（回落默认 chat → responses 双风格）；
+      // 编辑态清空 path 则显式下发 null 移除配置
+      const probePath = form.probePath.trim();
+      if (probePath) {
+        let probeBody: unknown;
+        try {
+          probeBody = form.probeBody.trim() === "" ? {} : JSON.parse(form.probeBody);
+        } catch {
+          setError("Probe body is not valid JSON");
+          setSaving(false);
+          return;
+        }
+        payload.probeConfig = { path: probePath, body: probeBody };
+      } else if (editingId) {
+        payload.probeConfig = null;
       }
-      payload.probeConfig = { path: probePath, body: probeBody };
-    } else if (editingId) {
-      payload.probeConfig = null;
-    }
-    // per-model 探活端点：model 与 path 成对必填（半行视为输入错误），全空行丢弃；
-    // 编辑态清空全部行 = 显式 null 移除
-    const modelProbeConfigs: ModelProbeConfig[] = [];
-    for (const p of formModelProbes) {
-      const model = p.model.trim();
-      const path = p.path.trim();
-      if (model === "" && path === "") continue;
-      if (model === "" || path === "") {
-        setError(`Per-model probe: model and path are both required (row: ${model || path})`);
-        setSaving(false);
-        return;
+      // per-model 探活端点：model 与 path 成对必填（半行视为输入错误），全空行丢弃；
+      // 编辑态清空全部行 = 显式 null 移除
+      const modelProbeConfigs: ModelProbeConfig[] = [];
+      for (const p of formModelProbes) {
+        const model = p.model.trim();
+        const path = p.path.trim();
+        if (model === "" && path === "") continue;
+        if (model === "" || path === "") {
+          setError(`Per-model probe: model and path are both required (row: ${model || path})`);
+          setSaving(false);
+          return;
+        }
+        let body: unknown;
+        try {
+          body = p.body.trim() === "" ? {} : JSON.parse(p.body);
+        } catch {
+          setError(`Probe body for model "${model}" is not valid JSON`);
+          setSaving(false);
+          return;
+        }
+        modelProbeConfigs.push({ model, path, body: body as Record<string, unknown> });
       }
-      let body: unknown;
-      try {
-        body = p.body.trim() === "" ? {} : JSON.parse(p.body);
-      } catch {
-        setError(`Probe body for model "${model}" is not valid JSON`);
-        setSaving(false);
-        return;
+      if (modelProbeConfigs.length > 0) {
+        payload.modelProbeConfigs = modelProbeConfigs;
+      } else if (editingId) {
+        payload.modelProbeConfigs = null;
       }
-      modelProbeConfigs.push({ model, path, body: body as Record<string, unknown> });
-    }
-    if (modelProbeConfigs.length > 0) {
-      payload.modelProbeConfigs = modelProbeConfigs;
-    } else if (editingId) {
-      payload.modelProbeConfigs = null;
     }
     const newKeys = formKeys.map((k) => k.trim()).filter(Boolean);
+    if (needsKeyReentry) {
+      const existingKeyCount = editingId ? (keysByUpstream[editingId] ?? []).length : 0;
+      if (existingKeyCount > 0 && newKeys.length === 0) {
+        setError("Adding a bound device requires re-entering all API keys below");
+        setSaving(false);
+        return;
+      }
+      payload.keys = newKeys;
+    }
     try {
       const res = editingId
         ? await apiFetch(`/api/admin/upstreams/${editingId}`, {
@@ -420,24 +483,26 @@ export default function UpstreamsPanel() {
         return;
       }
       const upstreamId = editingId ?? (json.data as { id: number }).id;
-      // 提交编辑期间暂存的 key 启停变更
-      for (const [keyId, enabled] of Object.entries(pendingKeyEnabled)) {
-        await apiFetch(`/api/admin/upstreams/${upstreamId}/keys/${keyId}`, {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ enabled }),
-        });
-      }
-      for (const apiKey of newKeys) {
-        const keyRes = await apiFetch(`/api/admin/upstreams/${upstreamId}/keys`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ apiKey }),
-        });
-        const keyJson = await keyRes.json();
-        if (!keyJson.success) {
-          setError(keyJson.error || "Failed to add an API key");
-          break;
+      if (!needsKeyReentry) {
+        // 提交编辑期间暂存的 key 启停变更
+        for (const [keyId, enabled] of Object.entries(pendingKeyEnabled)) {
+          await apiFetch(`/api/admin/upstreams/${upstreamId}/keys/${keyId}`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ enabled }),
+          });
+        }
+        for (const apiKey of newKeys) {
+          const keyRes = await apiFetch(`/api/admin/upstreams/${upstreamId}/keys`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ apiKey }),
+          });
+          const keyJson = await keyRes.json();
+          if (!keyJson.success) {
+            setError(keyJson.error || "Failed to add an API key");
+            break;
+          }
         }
       }
       setForm(EMPTY_FORM);
@@ -475,6 +540,8 @@ export default function UpstreamsPanel() {
       probeBody: u.probeConfig ? JSON.stringify(u.probeConfig.body, null, 2) : "",
       providerId: u.providerId ?? "",
       useProviderIdPrefix: u.useProviderIdPrefix === true,
+      deviceOnly: u.deviceOnly === true,
+      deviceIds: (u.boundDevices ?? []).map((d) => d.id),
     });
     setClearProxy(false);
     // 存量配置与预置不匹配时显示为 custom，且不被「内容回算」弹回
@@ -1130,23 +1197,25 @@ export default function UpstreamsPanel() {
               className="w-full rounded border border-gray-300 px-3 py-2 text-base md:text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
             />
           </div>
-          <div>
-            <label className="mb-1 block text-xs text-gray-600">Balance Fetch</label>
-            <select
-              value={form.balanceFetchMode}
-              onChange={(e) => setForm({ ...form, balanceFetchMode: e.target.value })}
-              className="w-full rounded border border-gray-300 bg-white px-3 py-2 text-base md:text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-            >
-              {BALANCE_MODE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <p className="mt-1 hidden text-[10px] text-gray-400 md:block">
-              auto-follows Base URL / name; auto-refresh every 5 min on this page
-            </p>
-          </div>
+          {!form.deviceOnly && (
+            <div>
+              <label className="mb-1 block text-xs text-gray-600">Balance Fetch</label>
+              <select
+                value={form.balanceFetchMode}
+                onChange={(e) => setForm({ ...form, balanceFetchMode: e.target.value })}
+                className="w-full rounded border border-gray-300 bg-white px-3 py-2 text-base md:text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              >
+                {BALANCE_MODE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 hidden text-[10px] text-gray-400 md:block">
+                auto-follows Base URL / name; auto-refresh every 5 min on this page
+              </p>
+            </div>
+          )}
           <div>
             <div className="mb-1 flex items-center justify-between gap-2">
               <label className="min-w-0 text-xs text-gray-600">
@@ -1210,11 +1279,96 @@ export default function UpstreamsPanel() {
               </label>
             </div>
           </div>
+          <div className="md:col-span-3 rounded border border-gray-200 bg-gray-50/60 p-3">
+            <label className="flex cursor-pointer items-start gap-2 text-xs text-gray-700">
+              <input
+                type="checkbox"
+                checked={form.deviceOnly}
+                disabled={isDeviceOnlyEditing}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    deviceOnly: e.target.checked,
+                    deviceIds: e.target.checked ? form.deviceIds : [],
+                  })
+                }
+                className="mt-0.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span>
+                <strong>Device-only provider</strong>
+                <span className="text-gray-500">
+                  {" "}— only bound devices can use it. Keys are sealed to each bound device&apos;s
+                  public key; the host cannot decrypt them (no host-side test / probe / fetch-models
+                  / balance). Health is driven only by real requests reported by bound devices.
+                </span>
+                {isDeviceOnlyEditing && (
+                  <span className="block text-gray-400">
+                    Device-only providers cannot be converted back to normal providers.
+                  </span>
+                )}
+              </span>
+            </label>
+            {form.deviceOnly && (
+              <div className="mt-2 space-y-2">
+                <div className="text-xs text-gray-600">
+                  Bound devices (existing, non-revoked devices only)
+                </div>
+                {devices.length === 0 ? (
+                  <p className="text-xs text-amber-600">
+                    No devices available. Pair a device in Admin → Devices first.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {devices.map((d) => {
+                      const checked = form.deviceIds.includes(d.id);
+                      return (
+                        <label
+                          key={d.id}
+                          className={`flex cursor-pointer items-center gap-2 rounded border px-2 py-1.5 text-xs ${
+                            checked ? "border-blue-300 bg-blue-50" : "border-gray-200 bg-white"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setForm({
+                                ...form,
+                                deviceIds: checked
+                                  ? form.deviceIds.filter((id) => id !== d.id)
+                                  : [...form.deviceIds, d.id],
+                              })
+                            }
+                            className="rounded border-gray-300 text-blue-600"
+                          />
+                          <span>{d.name || d.fingerprint.slice(0, 8)}</span>
+                          <span className="text-[10px] text-gray-400">
+                            {d.fingerprint.slice(0, 8)}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+                {needsKeyReentry && (
+                  <p className="rounded bg-amber-50 p-2 text-xs text-amber-700">
+                    Adding a bound device requires re-entering all API keys: existing key ciphertexts
+                    are sealed to their devices and the host cannot re-encrypt them. Saving will
+                    replace the existing keys with the keys entered below.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
           <div className="md:col-span-3">
             <label className="mb-1 block text-xs text-gray-600">
               API Keys{" "}
               <span className="text-gray-400">
-                ({editingId ? "existing keys are kept, new keys below are appended" : "optional at creation, add more later"})
+                ({form.deviceOnly
+                  ? "sealed to each bound device's public key; host cannot decrypt or display them"
+                  : editingId
+                    ? "existing keys are kept, new keys below are appended"
+                    : "optional at creation, add more later"})
               </span>
             </label>
             {editingId && (keysByUpstream[editingId] ?? []).length > 0 && (
@@ -1282,14 +1436,16 @@ export default function UpstreamsPanel() {
                     >
                       {formKeyShown[index] ? "Hide" : "Show"}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => testFormKey(index)}
-                      disabled={!keyValue.trim() || !form.baseUrl.trim()}
-                      className="shrink-0 rounded border border-gray-300 px-3 py-2 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-40 min-h-[40px] md:min-h-0"
-                    >
-                      Test
-                    </button>
+                    {!form.deviceOnly && (
+                      <button
+                        type="button"
+                        onClick={() => testFormKey(index)}
+                        disabled={!keyValue.trim() || !form.baseUrl.trim()}
+                        className="shrink-0 rounded border border-gray-300 px-3 py-2 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-40 min-h-[40px] md:min-h-0"
+                      >
+                        Test
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => removeFormKeyRow(index)}
@@ -1404,14 +1560,16 @@ export default function UpstreamsPanel() {
                 </span>
               </label>
               {/* 移动端触摸区 40px（原 py-1/text-xs 仅 26px 高，手指点不中）；桌面保持紧凑行高 26px */}
-              <button
-                type="button"
-                onClick={handleFetchModels}
-                disabled={fetchingModels || !form.baseUrl.trim() || (!firstFormKey() && !hasStoredEnabledKey)}
-                className="inline-flex shrink-0 items-center rounded border border-gray-300 px-3 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 min-h-[40px] md:min-h-0 md:px-2.5 md:py-1 md:text-xs"
-              >
-                {fetchingModels ? "Fetching..." : "Fetch Models"}
-              </button>
+              {!form.deviceOnly && (
+                <button
+                  type="button"
+                  onClick={handleFetchModels}
+                  disabled={fetchingModels || !form.baseUrl.trim() || (!firstFormKey() && !hasStoredEnabledKey)}
+                  className="inline-flex shrink-0 items-center rounded border border-gray-300 px-3 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 min-h-[40px] md:min-h-0 md:px-2.5 md:py-1 md:text-xs"
+                >
+                  {fetchingModels ? "Fetching..." : "Fetch Models"}
+                </button>
+              )}
             </div>
             <input
               value={form.enabledModels}
@@ -1420,6 +1578,7 @@ export default function UpstreamsPanel() {
               className="w-full rounded border border-gray-300 px-3 py-2 text-base md:text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
             />
           </div>
+          {!form.deviceOnly && (
           <div className="md:col-span-1">
             {/* min-h 与左侧 Enabled Models 行的 Fetch Models 按钮同高（text-xs + py-1 + border），
                 保证两侧 input 顶边对齐 */}
@@ -1445,6 +1604,8 @@ export default function UpstreamsPanel() {
               optional; probes unhealthy provider
             </p>
           </div>
+          )}
+          {!form.deviceOnly && (
           <div className="md:col-span-3">
             <label className="mb-1 block text-xs text-gray-600">
               Probe Endpoint{" "}
@@ -1487,8 +1648,10 @@ export default function UpstreamsPanel() {
               body. Configured probe endpoint is used as-is (no fallback to the second style).
             </p>
           </div>
+          )}
           {/* per-model 探活端点：同一 upstream 混用 chat / embeddings 等不同端点风格时，
               按真实 model 名精确匹配各自的探活端点，优先级高于上面的 upstream 级配置 */}
+          {!form.deviceOnly && (
           <div className="md:col-span-3">
             <label className="mb-1 block text-xs text-gray-600">
               Per-model Probe Endpoints{" "}
@@ -1586,6 +1749,7 @@ export default function UpstreamsPanel() {
               provider-level config above.
             </p>
           </div>
+          )}
           <div className="md:col-span-3 flex items-center gap-2">
             <button
               type="submit"
@@ -1839,6 +2003,24 @@ export default function UpstreamsPanel() {
                 )}
                 <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">{PROTOCOL_LABELS.get(u.protocol) ?? u.protocol}</span>
                 <span className="text-xs text-gray-400 truncate max-w-[200px]">{u.baseUrl}</span>
+                {u.deviceOnly && (
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                      u.unrecoverable ? "bg-red-50 text-red-600" : "bg-indigo-50 text-indigo-600"
+                    }`}
+                    title="Device-only provider: only bound devices can use it; keys are sealed to device public keys"
+                  >
+                    {u.unrecoverable
+                      ? "device-only · keys unrecoverable — delete and recreate"
+                      : `device-only: ${
+                          u.boundDevices.length > 0
+                            ? u.boundDevices
+                                .map((d) => d.name || d.fingerprint.slice(0, 8))
+                                .join(", ")
+                            : "no devices"
+                        }`}
+                  </span>
+                )}
                 <span className="text-xs text-gray-400" title="Active / total API keys (disabled keys are excluded from routing)">
                   {u.enabledModels.length} models · {u.activeKeyCount}/{u.keyCount} keys · p{u.priority}
                   {u.headerTransforms.length > 0 &&
@@ -1865,7 +2047,7 @@ export default function UpstreamsPanel() {
                     via proxy {u.proxyDisplay ?? ""}
                   </span>
                 )}
-                {(u.balance !== null || u.balanceAutoFetch) && (
+                {!u.deviceOnly && (u.balance !== null || u.balanceAutoFetch) && (
                   <span className="inline-flex flex-wrap items-center gap-1.5">
                     <span
                       className="font-mono text-[11px] font-medium text-gray-500"
@@ -1895,63 +2077,98 @@ export default function UpstreamsPanel() {
                 )}
               </div>
               <div className="hidden md:flex items-center gap-2">
-                {u.unhealthy && (
+                {u.unrecoverable ? (
                   <button
                     type="button"
-                    onClick={() => handleProbeNow(u)}
-                    disabled={probing[u.id]}
-                    className={pillAction.neutral}
+                    onClick={() => handleDelete(u)}
+                    className={pillAction.danger}
                   >
-                    {probing[u.id] ? "Probing..." : "Probe now"}
+                    Delete
                   </button>
+                ) : (
+                  <>
+                    {!u.deviceOnly && u.unhealthy && (
+                      <button
+                        type="button"
+                        onClick={() => handleProbeNow(u)}
+                        disabled={probing[u.id]}
+                        className={pillAction.neutral}
+                      >
+                        {probing[u.id] ? "Probing..." : "Probe now"}
+                      </button>
+                    )}
+                    {!u.deviceOnly && (
+                      <button
+                        type="button"
+                        onClick={() => handleTest(u)}
+                        className={pillAction.neutral}
+                      >
+                        Test
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleToggleEnabled(u)}
+                      className={pillAction.neutral}
+                    >
+                      {u.enabled ? "Disable" : "Enable"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleEdit(u)}
+                      className={pillAction.primary}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(u)}
+                      className={pillAction.danger}
+                    >
+                      Delete
+                    </button>
+                  </>
                 )}
-                <button
-                  type="button"
-                  onClick={() => handleTest(u)}
-                  className={pillAction.neutral}
-                >
-                  Test
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleToggleEnabled(u)}
-                  className={pillAction.neutral}
-                >
-                  {u.enabled ? "Disable" : "Enable"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleEdit(u)}
-                  className={pillAction.primary}
-                >
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDelete(u)}
-                  className={pillAction.danger}
-                >
-                  Delete
-                </button>
               </div>
               <ActionMenu
-                items={[
-                  ...(u.unhealthy
-                    ? [{ label: "Probe now", onClick: () => handleProbeNow(u) }]
-                    : []),
-                  { label: "Test", onClick: () => handleTest(u) },
-                  { label: u.enabled ? "Disable" : "Enable", onClick: () => handleToggleEnabled(u) },
-                  { label: "Edit", onClick: () => handleEdit(u) },
-                  { label: "Delete", onClick: () => handleDelete(u), variant: "danger" },
-                ]}
+                items={
+                  u.unrecoverable
+                    ? [
+                        {
+                          label: "Delete",
+                          onClick: () => handleDelete(u),
+                          variant: "danger" as const,
+                        },
+                      ]
+                    : [
+                        ...(!u.deviceOnly && u.unhealthy
+                          ? [{ label: "Probe now", onClick: () => handleProbeNow(u) }]
+                          : []),
+                        ...(!u.deviceOnly
+                          ? [{ label: "Test", onClick: () => handleTest(u) }]
+                          : []),
+                        {
+                          label: u.enabled ? "Disable" : "Enable",
+                          onClick: () => handleToggleEnabled(u),
+                        },
+                        { label: "Edit", onClick: () => handleEdit(u) },
+                        { label: "Delete", onClick: () => handleDelete(u), variant: "danger" as const },
+                      ]
+                }
               />
             </div>
 
-            {u.unhealthy && (
+            {u.unhealthy && !u.deviceOnly && (
               <div className="mt-2 text-xs text-red-600">
                 <span title="Automatic recovery probe status">
                   Probe: {u.probe ? formatProbeStatus(u.probe) : "never"}
                 </span>
+              </div>
+            )}
+            {u.unrecoverable && (
+              <div className="mt-2 rounded bg-red-50 p-2 text-xs text-red-600">
+                Bound devices are gone, so this provider&apos;s keys can no longer be decrypted on the
+                host. Delete and recreate the provider to use it again.
               </div>
             )}
 
@@ -1974,21 +2191,23 @@ export default function UpstreamsPanel() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-gray-500">Enabled Models</span>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleTestAllModels(u)}
-                      disabled={
-                        testingAll[u.id] || u.enabledModels.length === 0 || u.activeKeyCount === 0
-                      }
-                      className={pillAction.neutral}
-                      title={
-                        u.activeKeyCount === 0
-                          ? "No enabled API key — nothing to test with"
-                          : "Test all models against this provider"
-                      }
-                    >
-                      {testingAll[u.id] ? "Testing..." : "Test all"}
-                    </button>
+                    {!u.deviceOnly && (
+                      <button
+                        type="button"
+                        onClick={() => handleTestAllModels(u)}
+                        disabled={
+                          testingAll[u.id] || u.enabledModels.length === 0 || u.activeKeyCount === 0
+                        }
+                        className={pillAction.neutral}
+                        title={
+                          u.activeKeyCount === 0
+                            ? "No enabled API key — nothing to test with"
+                            : "Test all models against this provider"
+                        }
+                      >
+                        {testingAll[u.id] ? "Testing..." : "Test all"}
+                      </button>
+                    )}
                     <UpstreamModelsManager upstream={u} onUpdated={loadUpstreams} />
                   </div>
                 </div>
@@ -2016,37 +2235,39 @@ export default function UpstreamsPanel() {
                             unavailable
                           </span>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handleTestModel(u, m)}
-                          disabled={testing}
-                          title={testing ? `Testing ${m}...` : `Test ${m}`}
-                          className="flex h-4 w-8 items-center justify-center text-gray-400 hover:text-blue-600 disabled:opacity-50"
-                        >
-                          {testing ? (
-                            <svg
-                              className="h-2.5 w-2.5 animate-spin text-gray-500"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                            >
-                              <circle
-                                className="opacity-25"
-                                cx="12"
-                                cy="12"
-                                r="10"
-                                stroke="currentColor"
-                                strokeWidth="4"
-                              />
-                              <path
-                                className="opacity-75"
-                                fill="currentColor"
-                                d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
-                              />
-                            </svg>
-                          ) : (
-                            "Test"
-                          )}
-                        </button>
+                        {!u.deviceOnly && (
+                          <button
+                            type="button"
+                            onClick={() => handleTestModel(u, m)}
+                            disabled={testing}
+                            title={testing ? `Testing ${m}...` : `Test ${m}`}
+                            className="flex h-4 w-8 items-center justify-center text-gray-400 hover:text-blue-600 disabled:opacity-50"
+                          >
+                            {testing ? (
+                              <svg
+                                className="h-2.5 w-2.5 animate-spin text-gray-500"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                              >
+                                <circle
+                                  className="opacity-25"
+                                  cx="12"
+                                  cy="12"
+                                  r="10"
+                                  stroke="currentColor"
+                                  strokeWidth="4"
+                                />
+                                <path
+                                  className="opacity-75"
+                                  fill="currentColor"
+                                  d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
+                                />
+                              </svg>
+                            ) : (
+                              "Test"
+                            )}
+                          </button>
+                        )}
                         {test && (
                           <span
                             onClick={
@@ -2077,6 +2298,7 @@ export default function UpstreamsPanel() {
                     );
                   })}
                 </div>
+                {!u.deviceOnly && (
                 <div className="mt-1.5 text-[10px] text-gray-400">
                   {probeModelFor(u) ? (
                     <>
@@ -2094,6 +2316,7 @@ export default function UpstreamsPanel() {
                     </span>
                   )}
                 </div>
+                )}
               </div>
 
               <div className="md:col-span-2 rounded border border-gray-100 p-2">

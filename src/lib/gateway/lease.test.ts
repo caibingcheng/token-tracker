@@ -4,7 +4,9 @@ import {
   LEASE_CLOCK_SKEW_MS,
   generateDeviceKeypair,
   isLeaseExpired,
+  openDeviceKey,
   openLease,
+  sealDeviceKey,
   sealLease,
   type LeasePayload,
 } from "./lease";
@@ -25,6 +27,36 @@ function payloadOf(over: Partial<LeasePayload> = {}): LeasePayload {
     ...over,
   };
 }
+
+describe("device key seal/open (device-only provider keys)", () => {
+  it("往返：seal → open 得到明文 key，只有对应设备私钥能解", () => {
+    const device = generateDeviceKeypair();
+    const other = generateDeviceKeypair();
+    const wire = sealDeviceKey("sk-device-only", device.publicKey, { upstreamId: 7, keyId: 9 });
+    expect(wire.startsWith("dk1.")).toBe(true);
+    expect(wire.split(".")).toHaveLength(5);
+    expect(openDeviceKey(wire, device.privateKeyPem, { upstreamId: 7, keyId: 9 })).toBe(
+      "sk-device-only"
+    );
+    expect(openDeviceKey(wire, other.privateKeyPem, { upstreamId: 7, keyId: 9 })).toBeNull();
+  });
+
+  it("AAD 绑定 upstreamId/keyId；错配或坏 wire 一律 null", () => {
+    const device = generateDeviceKeypair();
+    const wire = sealDeviceKey("sk-a", device.publicKey, { upstreamId: 7, keyId: 9 });
+    expect(openDeviceKey(wire, device.privateKeyPem, { upstreamId: 8, keyId: 9 })).toBeNull();
+    expect(openDeviceKey(wire, device.privateKeyPem, { upstreamId: 7, keyId: 10 })).toBeNull();
+    expect(openDeviceKey("garbage", device.privateKeyPem, { upstreamId: 7, keyId: 9 })).toBeNull();
+    const flipped = wire.split(".");
+    flipped[4] = (flipped[4] ?? "").slice(0, -2) + "AA";
+    expect(openDeviceKey(flipped.join("."), device.privateKeyPem, { upstreamId: 7, keyId: 9 })).toBeNull();
+    // 与 per-plan lease 的 wire 前缀互不串用
+    expect(openDeviceKey(`v1.${wire.split(".").slice(1).join(".")}`, device.privateKeyPem, {
+      upstreamId: 7,
+      keyId: 9,
+    })).toBeNull();
+  });
+});
 
 describe("lease seal/open", () => {
   it("往返：seal → open 得到同一 payload", () => {

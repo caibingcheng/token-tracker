@@ -22,6 +22,7 @@ export interface UpstreamRoute {
   classifierModels?: string | null; // upstreams.classifier_models 原始 JSON（命名路由分类器声明）
   providerId?: string | null; // 对外命名空间 id（默认由 name 推导；仅 useProviderIdPrefix 生效）
   useProviderIdPrefix?: boolean; // true = 客户端必须用 "<providerId>/<model>" 访问，转发前隐式剥离
+  deviceOnly?: boolean; // true = 仅绑定设备可用（host / 其他设备的路由上下文已由 loadUpstreams 过滤掉）
 }
 
 // 命名路由：客户端请求的虚拟名 name + protocol → 目标 upstream 的真实模型。

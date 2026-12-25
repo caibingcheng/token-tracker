@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
-import { db, initDatabase, upstreamKeysTable } from "@/lib/db";
+import { db, initDatabase, upstreamKeysTable, upstreamKeySealsTable } from "@/lib/db";
 import { withSkipCache } from "@/lib/db/cache";
 import { withAuth } from "@/lib/auth/guard";
 import { recordAuditLog, extractClientInfo } from "@/lib/admin/audit";
@@ -69,6 +69,8 @@ export const DELETE = withAuth(async (request: NextRequest, ctx: any) => {
     if (!row) {
       return NextResponse.json({ success: false, error: "Upstream key not found" }, { status: 404 });
     }
+    // 手动清封密行（不依赖 SQLite foreign_keys pragma）
+    await db.delete(upstreamKeySealsTable).where(eq(upstreamKeySealsTable.upstreamKeyId, keyId));
     await db.delete(upstreamKeysTable).where(eq(upstreamKeysTable.id, keyId));
     const { ip, userAgent } = extractClientInfo(request);
     await recordAuditLog({

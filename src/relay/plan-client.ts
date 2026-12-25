@@ -11,7 +11,16 @@ export interface PlanHopWire {
   hopIndex: number;
   upstreamId: number;
   keyId: number;
-  keyLease: string;
+  /** 普通 provider：中心 per-plan 封装的 lease；device-only hop 缺省，改用 deviceKeySeal */
+  keyLease?: string;
+  /** device-only provider：设备公钥封密的 key 密文（用设备私钥解封） */
+  deviceKeySeal?: string;
+  /** device-only hop 的明文元数据（原本在 lease 里；非密钥材料） */
+  url?: string;
+  proxyUrl?: string | null;
+  headers?: Record<string, string>;
+  requiresPrivateNetwork?: boolean;
+  protocol?: string;
   leaseExpiresAt: number;
   realModel: string | null;
   /** 可缺（弱匹配）：旧中心不下发时 executor 用兜底默认值 */

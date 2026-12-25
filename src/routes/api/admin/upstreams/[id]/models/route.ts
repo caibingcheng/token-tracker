@@ -24,6 +24,12 @@ export const GET = withAuth(async (request: NextRequest, ctx: any) => {
     if (!upstream) {
       return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
     }
+    if (upstream.deviceOnly === 1) {
+      return NextResponse.json(
+        { success: false, error: "Device-only provider: host cannot fetch models for it" },
+        { status: 400 }
+      );
+    }
 
     const keyRows = await db
       .select()

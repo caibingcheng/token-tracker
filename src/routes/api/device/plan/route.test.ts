@@ -13,6 +13,8 @@ import {
   devicePlansTable,
   devicesTable,
   initDatabase,
+  upstreamDeviceBindingsTable,
+  upstreamKeySealsTable,
   upstreamKeysTable,
   upstreamsTable,
   virtualKeysTable,
@@ -21,7 +23,8 @@ import { withSkipCache } from "@/lib/db/cache";
 import { encryptSecret } from "@/lib/gateway/crypto";
 import { virtualKeyFingerprint } from "@/lib/gateway/vk-fingerprint";
 import { deviceTokenHash, generateDeviceToken } from "@/lib/device/pairing";
-import { generateDeviceKeypair, openLease } from "@/lib/gateway/lease";
+import { generateDeviceKeypair, openDeviceKey, openLease } from "@/lib/gateway/lease";
+import { insertDeviceOnlyKey, setBindings } from "@/lib/device/upstream-bindings";
 import type { LeasePayload } from "@/lib/gateway/lease";
 
 const ORIG_DB = process.env.SQLITE_DATABASE_PATH;
@@ -101,6 +104,60 @@ async function seed(over: {
   });
 }
 
+async function seedDeviceOnly(): Promise<Seeded> {
+  const keypair = generateDeviceKeypair();
+  const token = generateDeviceToken();
+  const fingerprint = `u-${"d".repeat(32)}`;
+  return withSkipCache(async () => {
+    const device = await db
+      .insert(devicesTable)
+      .values({
+        fingerprint,
+        name: "bound-device",
+        publicKey: keypair.publicKey,
+        tokenHash: deviceTokenHash(token),
+        createdAt: new Date().toISOString(),
+      })
+      .returning({ id: devicesTable.id });
+    const deviceId = Number(device[0]!.id);
+    const vk = await db
+      .insert(virtualKeysTable)
+      .values({
+        name: "vk-device-only",
+        apiKeyEncrypted: encryptSecret(VK_PLAIN),
+        enabledModels: '["*"]',
+        keyFingerprint: virtualKeyFingerprint(VK_PLAIN),
+        createdAt: new Date().toISOString(),
+      })
+      .returning({ id: virtualKeysTable.id });
+    const upstream = await db
+      .insert(upstreamsTable)
+      .values({
+        name: "u-device-only",
+        protocol: "openai",
+        baseUrl: "https://u1.example.com/v1",
+        enabledModels: '["gpt-a"]',
+        priority: 1,
+        enabled: 1,
+        deviceOnly: 1,
+      })
+      .returning({ id: upstreamsTable.id });
+    const upstreamId = Number(upstream[0]!.id);
+    await setBindings(upstreamId, [deviceId]);
+    const created = await insertDeviceOnlyKey(upstreamId, "sk-device-only-key", true, [
+      { id: deviceId, publicKey: keypair.publicKey, name: "bound-device", fingerprint },
+    ]);
+    return {
+      token,
+      privateKeyPem: keypair.privateKeyPem,
+      deviceId,
+      vkId: Number(vk[0]!.id),
+      upstreamId,
+      keyId: created.id,
+    };
+  });
+}
+
 function planRequest(token: string, body: Record<string, unknown>): NextRequest {
   return new NextRequest("http://localhost/api/device/plan", {
     method: "POST",
@@ -147,6 +204,8 @@ beforeEach(async () => {
   await initDatabase();
   await withSkipCache(async () => {
     await db.delete(devicePlansTable);
+    await db.delete(upstreamKeySealsTable);
+    await db.delete(upstreamDeviceBindingsTable);
     await db.delete(upstreamKeysTable);
     await db.delete(upstreamsTable);
     await db.delete(virtualKeysTable);
@@ -184,6 +243,41 @@ describe("POST /api/device/plan", () => {
     const res = await POST(planRequest(seeded.token, chatPlan()));
     expect(res.status).toBe(429);
     expect(((await res.json()) as any).error.type).toBe("quota_exceeded");
+  });
+
+  it("device-only provider：绑定设备 plan 下发设备封密 key（无 keyLease），其他设备 404", async () => {
+    const seeded = await seedDeviceOnly();
+    const res = await POST(planRequest(seeded.token, chatPlan()));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.hops).toHaveLength(1);
+    const hop = body.hops[0];
+    expect(hop.keyLease).toBeUndefined();
+    expect(typeof hop.deviceKeySeal).toBe("string");
+    expect(hop.url).toBe("https://u1.example.com/v1/chat/completions");
+    expect(hop.protocol).toBe("openai");
+    expect(
+      openDeviceKey(hop.deviceKeySeal, seeded.privateKeyPem, {
+        upstreamId: seeded.upstreamId,
+        keyId: seeded.keyId,
+      })
+    ).toBe("sk-device-only-key");
+
+    // 另一台未绑定设备：provider 不在其候选池 → model_not_found
+    const otherKp = generateDeviceKeypair();
+    const otherToken = generateDeviceToken();
+    await withSkipCache(async () => {
+      await db.insert(devicesTable).values({
+        fingerprint: `u-${"e".repeat(32)}`,
+        name: "other-device",
+        publicKey: otherKp.publicKey,
+        tokenHash: deviceTokenHash(otherToken),
+        createdAt: new Date().toISOString(),
+      });
+    });
+    const other = await POST(planRequest(otherToken, chatPlan()));
+    expect(other.status).toBe(404);
+    expect(((await other.json()) as any).error.type).toBe("model_not_found");
   });
 
   it("model 不存在 → 404 model_not_found", async () => {

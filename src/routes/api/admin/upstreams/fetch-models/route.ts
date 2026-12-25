@@ -64,6 +64,12 @@ export const POST = withAuth(async (request: NextRequest) => {
         await db.select().from(upstreamsTable).where(eq(upstreamsTable.id, upstreamId))
       )[0];
       if (upstreamRow) {
+        if (upstreamRow.deviceOnly === 1) {
+          return NextResponse.json(
+            { success: false, error: "Device-only provider: host cannot fetch models for it" },
+            { status: 400 }
+          );
+        }
         proxyUrl = decryptProxyUrl(upstreamRow.proxyUrlEncrypted);
       }
     }

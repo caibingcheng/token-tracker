@@ -33,6 +33,7 @@
   - 对外面用前缀：`GET /v1/models`（及 relay models 快照）、响应 `model` 回写（`virtualModelName` 取请求名）、vk `enabled_models` 白名单（按客户端请求名匹配）、`request_model` 列；`token_records.model` 仍写真实名（Records/Dashboard/定价/model_aliases/latency active 集合都不变）
   - Gemini path 模型段支持 `/`（`extractGeminiModel` / hop path 改写正则改为匹配到 `:`）
   - 开关/provider_id 变更只影响后续请求（历史记录 `model` 本就是真实名），无需数据迁移
+- **device-only provider（仅绑定设备可用）**：`upstreams.device_only=1` 的 provider 只会在「绑定该 device 的 relay plan」上下文进入候选池（`loadUpstreams(deviceId)` 过滤）——直连 host 请求与其他设备的 plan 都看不到它（模型路由/命名路由显式与 auto 目标展开一致；只有它提供某模型时请求按 `model_not_found`/`named_route_unavailable` 失败）。`upstreams.device_only` 的 keys 只以设备公钥封密存在 `upstream_key_seals`，host 无法解密：直连代理、探活、test/test-all-models、fetch-models、余额刷新、分类器一律不可用（API 400 / UI 隐藏；健康只由绑定设备真实请求 report 驱动，`markUnhealthy` 不挂探活 timer）。**不能作为 LLM 分类器**（写入校验 400 + 运行时回退 priority 链首；存量配置安全回退），但**可以**作为 named route 目标（显式 / auto 展开）。普通 provider 可转 device-only（host 解密现有 keys 后按绑定设备重新封密并停用探活/清空探活与分类器配置）；不可转回。详见 `docs/agents/relay.md`「device-only provider」。
 - **responses 子路径归属校验**：`/v1/responses/{id}[/input_items|output_items]` 是纯透传（无 model 可路由、不记 usage、不占配额计数但计 in-flight），透传前先查 `response_bindings` 归属——映射存在且 vk 不一致 → 403 `forbidden`；无映射（升级前的存量 id / 上游侧创建）放行，这是刻意的过渡期 fail-open。归属在 `POST /v1/responses` 成功时从响应里取顶层 `id` 写入（非流式走 json-scan 区间切片，流式由 `StreamUsageExtractor.responseId` 取首个带 id 的事件），写入失败不影响透传，写入时顺带删 30 天前旧行（best-effort 幂等）
 - **注意事项**：
   - 新增写入接口必须在写入成功后调用 `invalidateQueryCache()` 或将 handler 包进 `withSkipCache()`（`src/lib/db/cache.ts`）

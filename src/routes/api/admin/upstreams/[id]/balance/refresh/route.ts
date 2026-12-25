@@ -23,6 +23,12 @@ export const POST = withAuth(async (request: NextRequest, ctx: any) => {
     if (!upstream) {
       return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
     }
+    if (upstream.deviceOnly === 1) {
+      return NextResponse.json(
+        { success: false, error: "Device-only provider: host cannot refresh balance" },
+        { status: 400 }
+      );
+    }
 
     const mode = normalizeBalanceFetchMode(upstream.balanceFetchMode);
     // auto 同样用 name 回退探测，与 balanceAutoFetchOf / 表单跟随口径一致

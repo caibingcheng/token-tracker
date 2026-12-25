@@ -16,7 +16,7 @@ import {
   InvalidUpstreamUrlError,
   sanitizeProxyUrlForDisplay,
 } from "@/lib/gateway/url-guard";
-import { encryptSecret } from "@/lib/gateway/crypto";
+import { encryptSecret, decryptSecret, GatewaySecretMissingError } from "@/lib/gateway/crypto";
 import {
   isValidHeaderTransforms,
   normalizeHeaderTransforms,
@@ -38,6 +38,17 @@ import {
 import { decryptProxyUrl, healthTracker } from "@/lib/gateway/proxy-deps";
 import { recordAuditLog, extractClientInfo } from "@/lib/admin/audit";
 import { isReservedRemoteName, REMOTE_NAME_PREFIX } from "@/lib/ingest/validate";
+import {
+  convertUpstreamToDeviceOnly,
+  deleteUpstreamDeviceOnlyRows,
+  getBoundDevices,
+  isDeviceOnlyUnrecoverable,
+  removeDeviceBindings,
+  replaceDeviceOnlyKeys,
+  resolveBindableDevices,
+  setBindings,
+  type BindableDevice,
+} from "@/lib/device/upstream-bindings";
 
 interface Params {
   params: Promise<{ id: string }>;
@@ -81,6 +92,13 @@ async function withKeys(upstream: any) {
     classifierModels: parseClassifierModels(upstream.classifierModels),
     providerId: upstream.providerId ?? deriveProviderId(upstream.name),
     useProviderIdPrefix: upstream.useProviderIdPrefix === 1,
+    deviceOnly: upstream.deviceOnly === 1,
+    boundDevices: (await getBoundDevices(upstream.id)).map((d) => ({
+      id: d.id,
+      name: d.name,
+      fingerprint: d.fingerprint,
+      revoked: d.revokedAt !== null,
+    })),
     keys: keyRows.map((k: any) => ({
       id: k.id,
       enabled: k.enabled === 1,
@@ -123,6 +141,221 @@ export const PATCH = withAuth(async (request: NextRequest, ctx: any) => {
     }
 
     const values: Record<string, unknown> = {};
+    const currentlyDeviceOnly = upstream.deviceOnly === 1;
+    let effectiveDeviceOnly = currentlyDeviceOnly;
+    let bindingOrKeyChanged = false;
+    let pendingConversionKeys: { keyId: number; apiKey: string; enabled: boolean }[] | null = null;
+    let pendingReplaceKeys: { apiKey: string; enabled: boolean }[] | null = null;
+    let pendingDeviceIds: number[] | null = null;
+    let pendingDevices: BindableDevice[] | null = null;
+    let pendingRemovedDeviceIds: number[] = [];
+
+    if (body.deviceOnly !== undefined && typeof body.deviceOnly !== "boolean") {
+      return NextResponse.json(
+        { success: false, error: "deviceOnly must be a boolean" },
+        { status: 400 }
+      );
+    }
+    if (currentlyDeviceOnly && body.deviceOnly === false) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Device-only providers cannot be converted back; delete and recreate the provider",
+        },
+        { status: 400 }
+      );
+    }
+
+    const parseRequestedDeviceIds = async (
+      raw: unknown,
+      allowEmpty: boolean
+    ): Promise<
+      | { ok: true; devices: BindableDevice[]; ids: number[] }
+      | { ok: false; error: string }
+    > => {
+      if (!Array.isArray(raw)) return { ok: false, error: "deviceIds must be an array" };
+      const numeric = raw.map((v) => Number(v));
+      if (numeric.some((n) => !Number.isInteger(n) || n <= 0)) {
+        return { ok: false, error: "Invalid deviceIds" };
+      }
+      if (new Set(numeric).size !== numeric.length) {
+        return { ok: false, error: "Invalid deviceIds" };
+      }
+      if (numeric.length === 0) {
+        if (allowEmpty) return { ok: true, devices: [], ids: [] };
+        return { ok: false, error: "Device-only provider requires at least one bound device" };
+      }
+      const resolved = await resolveBindableDevices(numeric);
+      if (!resolved.ok) return resolved;
+      return { ok: true, devices: resolved.devices, ids: resolved.devices.map((d) => d.id) };
+    };
+
+    const parseReenteredKeys = (raw: unknown): { apiKey: string; enabled: boolean }[] | null => {
+      if (!Array.isArray(raw)) return null;
+      const out: { apiKey: string; enabled: boolean }[] = [];
+      for (const item of raw) {
+        if (typeof item !== "string") return null;
+        const apiKey = item.trim();
+        if (!apiKey) return null;
+        out.push({ apiKey, enabled: true });
+      }
+      return out;
+    };
+
+    // 普通 provider → device-only：host 解密现有 keys 并按所选绑定设备重新封密（此后 host 无法解密）
+    if (!currentlyDeviceOnly && body.deviceOnly === true) {
+      if (body.deviceIds === undefined) {
+        return NextResponse.json(
+          { success: false, error: "deviceIds is required for device-only providers" },
+          { status: 400 }
+        );
+      }
+      const parsed = await parseRequestedDeviceIds(body.deviceIds, false);
+      if (!parsed.ok) {
+        return NextResponse.json({ success: false, error: parsed.error }, { status: 400 });
+      }
+      const keyRows = await db
+        .select()
+        .from(upstreamKeysTable)
+        .where(eq(upstreamKeysTable.upstreamId, id));
+      const entries: { keyId: number; apiKey: string; enabled: boolean }[] = [];
+      for (const row of keyRows as any[]) {
+        let plain: string;
+        try {
+          plain = decryptSecret(row.apiKeyEncrypted);
+        } catch (err) {
+          if (err instanceof GatewaySecretMissingError) {
+            return NextResponse.json(
+              { success: false, error: "GATEWAY_SECRET is not configured" },
+              { status: 503 }
+            );
+          }
+          return NextResponse.json(
+            {
+              success: false,
+              error: "Failed to decrypt existing keys for conversion; ensure GATEWAY_SECRET matches",
+            },
+            { status: 400 }
+          );
+        }
+        entries.push({
+          keyId: Number(row.id),
+          apiKey: plain,
+          enabled: row.enabled === 1,
+        });
+      }
+      pendingConversionKeys = entries;
+      pendingDeviceIds = parsed.ids;
+      pendingDevices = parsed.devices;
+      bindingOrKeyChanged = true;
+      effectiveDeviceOnly = true;
+      values.deviceOnly = 1;
+    } else if (currentlyDeviceOnly) {
+      // 已不可恢复（设备全清 / 有 key 无 seal）：不允许再改，只能删除重建
+      if (await isDeviceOnlyUnrecoverable(id)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "This device-only provider's keys are unrecoverable; delete and recreate the provider",
+          },
+          { status: 400 }
+        );
+      }
+      if (body.deviceIds !== undefined) {
+        const parsed = await parseRequestedDeviceIds(body.deviceIds, true);
+        if (!parsed.ok) {
+          return NextResponse.json({ success: false, error: parsed.error }, { status: 400 });
+        }
+        const current = await getBoundDevices(id);
+        const currentIds = new Set(current.map((d) => d.id));
+        const requestedIds = new Set(parsed.ids);
+        const added = parsed.ids.filter((did) => !currentIds.has(did));
+        const removed = current.map((d) => d.id).filter((did) => !requestedIds.has(did));
+        const existingKeyCount = (
+          await db
+            .select({ id: upstreamKeysTable.id })
+            .from(upstreamKeysTable)
+            .where(eq(upstreamKeysTable.upstreamId, id))
+        ).length;
+        let nextKeys: { apiKey: string; enabled: boolean }[] | null = null;
+        if (added.length > 0) {
+          // host 无法把已有密文重新封给新设备：必须重新输入全部 keys（整体替换）
+          if (existingKeyCount > 0 && body.keys === undefined) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: "Adding a bound device requires re-entering all API keys (keys)",
+              },
+              { status: 400 }
+            );
+          }
+          if (body.keys !== undefined) {
+            const parsedKeys = parseReenteredKeys(body.keys);
+            if (!parsedKeys) {
+              return NextResponse.json({ success: false, error: "Invalid keys" }, { status: 400 });
+            }
+            if (parsedKeys.length === 0 && existingKeyCount > 0) {
+              return NextResponse.json(
+                { success: false, error: "keys cannot be empty when re-entering existing keys" },
+                { status: 400 }
+              );
+            }
+            nextKeys = parsedKeys;
+          }
+        } else if (body.keys !== undefined) {
+          const parsedKeys = parseReenteredKeys(body.keys);
+          if (!parsedKeys) {
+            return NextResponse.json({ success: false, error: "Invalid keys" }, { status: 400 });
+          }
+          if (parsedKeys.length === 0 && existingKeyCount > 0) {
+            return NextResponse.json(
+              { success: false, error: "keys cannot be empty when replacing existing keys" },
+              { status: 400 }
+            );
+          }
+          nextKeys = parsedKeys;
+        }
+        if (parsed.ids.length > 0 && nextKeys !== null) {
+          pendingReplaceKeys = nextKeys;
+          pendingDevices = parsed.devices;
+          pendingDeviceIds = parsed.ids;
+          bindingOrKeyChanged = true;
+        } else if (parsed.ids.length === 0) {
+          // 解绑最后一台设备：停用待删除重建（seals/bindings 全清）
+          pendingRemovedDeviceIds = Array.from(currentIds);
+          pendingDeviceIds = [];
+          bindingOrKeyChanged = true;
+          values.enabled = 0;
+        } else if (added.length > 0 || removed.length > 0) {
+          pendingRemovedDeviceIds = removed;
+          pendingDeviceIds = parsed.ids;
+          pendingDevices = parsed.devices;
+          bindingOrKeyChanged = true;
+        }
+      } else if (body.keys !== undefined) {
+        const parsedKeys = parseReenteredKeys(body.keys);
+        if (!parsedKeys || parsedKeys.length === 0) {
+          return NextResponse.json({ success: false, error: "Invalid keys" }, { status: 400 });
+        }
+        const current = await resolveBindableDevices(
+          (await getBoundDevices(id)).map((d) => d.id)
+        );
+        if (!current.ok) {
+          return NextResponse.json({ success: false, error: current.error }, { status: 400 });
+        }
+        pendingReplaceKeys = parsedKeys;
+        pendingDevices = current.devices;
+        pendingDeviceIds = current.devices.map((d) => d.id);
+        bindingOrKeyChanged = true;
+      }
+    } else if (body.deviceIds !== undefined) {
+      return NextResponse.json(
+        { success: false, error: "deviceIds requires deviceOnly" },
+        { status: 400 }
+      );
+    }
+
     if (typeof body.name === "string") {
       const name = body.name.trim();
       if (!name) {
@@ -311,16 +544,61 @@ export const PATCH = withAuth(async (request: NextRequest, ctx: any) => {
       }
     }
 
-    if (Object.keys(values).length === 0) {
+    // device-only provider 不使用探活/分类器配置：任何对这些字段的提交都按禁用处理
+    if (effectiveDeviceOnly) {
+      if (values.probeConfig !== undefined) values.probeConfig = null;
+      if (values.modelProbeConfigs !== undefined) values.modelProbeConfigs = null;
+      if (values.classifierModels !== undefined) values.classifierModels = null;
+      if (values.healthCheckModel !== undefined) values.healthCheckModel = null;
+      if (values.balanceFetchMode !== undefined) values.balanceFetchMode = "none";
+      if (pendingConversionKeys !== null) {
+        // 普通 → device-only 转换：清掉旧探活/分类器/余额配置，停用 host 侧探活
+        values.probeConfig = null;
+        values.modelProbeConfigs = null;
+        values.classifierModels = null;
+        values.healthCheckModel = null;
+        values.balanceFetchMode = "none";
+      }
+    }
+
+    if (Object.keys(values).length === 0 && !bindingOrKeyChanged) {
       return NextResponse.json({ success: false, error: "No fields to update" }, { status: 400 });
     }
 
     try {
-      const result = await db
-        .update(upstreamsTable)
-        .set(values)
-        .where(eq(upstreamsTable.id, id))
-        .returning();
+      // 普通 → device-only：upstreams 行 + 绑定 + key 封密在同一事务内完成（避免半转换）
+      if (pendingConversionKeys !== null && pendingDevices && pendingDeviceIds) {
+        await convertUpstreamToDeviceOnly(
+          id,
+          pendingConversionKeys,
+          pendingDevices,
+          pendingDeviceIds,
+          values
+        );
+      } else if (currentlyDeviceOnly && bindingOrKeyChanged) {
+        if (pendingReplaceKeys !== null && pendingDevices && pendingDeviceIds) {
+          await replaceDeviceOnlyKeys(id, pendingReplaceKeys, pendingDevices);
+          await setBindings(id, pendingDeviceIds);
+        } else {
+          if (pendingRemovedDeviceIds.length > 0) {
+            await removeDeviceBindings(id, pendingRemovedDeviceIds);
+          }
+          if (pendingDeviceIds !== null) {
+            await setBindings(id, pendingDeviceIds);
+          }
+        }
+      }
+
+      const result =
+        pendingConversionKeys !== null
+          ? [await findUpstream(id)]
+          : Object.keys(values).length > 0
+            ? await db
+                .update(upstreamsTable)
+                .set(values)
+                .where(eq(upstreamsTable.id, id))
+                .returning()
+            : [await findUpstream(id)];
       const { ip, userAgent } = extractClientInfo(request);
       await recordAuditLog({
         action: "upstream_updated",
@@ -328,11 +606,29 @@ export const PATCH = withAuth(async (request: NextRequest, ctx: any) => {
         targetId: id,
         ip,
         userAgent,
-        details: { changed: Object.keys(values) },
+        details: {
+          changed: Object.keys(values),
+          ...(bindingOrKeyChanged
+            ? {
+                deviceOnly: effectiveDeviceOnly,
+                ...(pendingDeviceIds !== null ? { deviceIds: pendingDeviceIds } : {}),
+                ...(pendingReplaceKeys !== null || pendingConversionKeys !== null
+                  ? { keysReentered: true }
+                  : {}),
+              }
+            : {}),
+        },
       });
       // 探活生命周期联动：禁用停 timer 保留 DB 状态；重新启用且仍 unhealthy → 立即探活
-      // （fire-and-forget，不阻塞 PATCH 响应，最长 N key × 15s 在后台完成）
-      if (body.enabled === false) {
+      // （fire-and-forget，不阻塞 PATCH 响应，最长 N key × 15s 在后台完成）。
+      // device-only provider 永不探活（host 无法解密 key），只靠真实请求 report 更新健康。
+      if (effectiveDeviceOnly) {
+        if (currentlyDeviceOnly && pendingDeviceIds !== null && pendingDeviceIds.length === 0) {
+          healthTracker.stopProbing(id);
+        } else if (pendingConversionKeys !== null) {
+          healthTracker.stopProbing(id);
+        }
+      } else if (body.enabled === false) {
         healthTracker.stopProbing(id);
       } else if (body.enabled === true) {
         healthTracker.resumeProbing(id);
@@ -369,6 +665,8 @@ export const DELETE = withAuth(async (request: NextRequest, ctx: any) => {
     if (!upstream) {
       return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
     }
+    // device-only 绑定/封密行手动清理（不依赖 SQLite foreign_keys pragma）
+    await deleteUpstreamDeviceOnlyRows(id);
     await db.delete(upstreamsTable).where(eq(upstreamsTable.id, id));
     // 探活清理：停 timer + 清内存态（含 model 标记），并清除 upstream_model_health 残留行
     healthTracker.removeUpstream(id);

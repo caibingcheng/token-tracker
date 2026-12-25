@@ -53,6 +53,7 @@ interface UpstreamRow {
   protocol: Protocol;
   enabled: boolean;
   enabledModels?: string[];
+  deviceOnly?: boolean;
 }
 
 interface RouteTargetOption {
@@ -72,6 +73,8 @@ const protocolBadgeClass = (protocol: Protocol): string =>
 export default function NamedRoutesPanel({ onChanged }: { onChanged?: () => void }) {
   const [rows, setRows] = useState<NamedRouteRow[]>([]);
   const [routeTargets, setRouteTargets] = useState<RouteTargetOption[]>([]);
+  // device-only providers 可作命名路由目标，但不能作 LLM 分类器
+  const [classifierTargets, setClassifierTargets] = useState<RouteTargetOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -129,14 +132,23 @@ export default function NamedRoutesPanel({ onChanged }: { onChanged?: () => void
       if (upJson.success) {
         const ups = upJson.data as UpstreamRow[];
         const targets: RouteTargetOption[] = [];
+        const nonDeviceOnlyTargets: RouteTargetOption[] = [];
         for (const u of ups) {
           if (!u.enabled) continue;
           for (const m of u.enabledModels ?? []) {
             if (m.endsWith("*")) continue;
-            targets.push({ upstreamId: u.id, upstreamName: u.name, upstreamProtocol: u.protocol, model: m });
+            const item = {
+              upstreamId: u.id,
+              upstreamName: u.name,
+              upstreamProtocol: u.protocol,
+              model: m,
+            };
+            targets.push(item);
+            if (!u.deviceOnly) nonDeviceOnlyTargets.push(item);
           }
         }
         setRouteTargets(targets);
+        setClassifierTargets(nonDeviceOnlyTargets);
       }
       setError(null);
     } catch {
@@ -156,6 +168,9 @@ export default function NamedRoutesPanel({ onChanged }: { onChanged?: () => void
   // 多种风格），协议不一致由选项里的家族标注提示（软提示，不拦截）
   const upstreamOptionsForProtocol = (_proto: Protocol) =>
     Array.from(new Map(routeTargets.map((t) => [t.upstreamId, t])).values());
+
+  const classifierUpstreamOptions = () =>
+    Array.from(new Map(classifierTargets.map((t) => [t.upstreamId, t])).values());
 
   const modelCandidatesFor = (upstreamId: number | ""): string[] =>
     upstreamId === "" ? [] : routeTargets.filter((t) => t.upstreamId === upstreamId).map((t) => t.model);
@@ -514,7 +529,7 @@ export default function NamedRoutesPanel({ onChanged }: { onChanged?: () => void
             className="w-full rounded border border-gray-300 bg-white px-3 py-2 text-base md:text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
           >
             <option value={RULE_CLASSIFIER}>Rule — priority &amp; availability (no LLM)</option>
-            {upstreamOptionsForProtocol(protocol).map((t) => (
+            {classifierUpstreamOptions().map((t) => (
               <option key={t.upstreamId} value={t.upstreamId}>
                 {t.upstreamName}
                 {t.upstreamProtocol !== protocol && ` [${t.upstreamProtocol}]`}
@@ -735,7 +750,7 @@ export default function NamedRoutesPanel({ onChanged }: { onChanged?: () => void
                         className="w-full rounded border border-gray-300 bg-white px-3 py-2 text-base md:text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
                       >
                         <option value={RULE_CLASSIFIER}>Rule — priority &amp; availability (no LLM)</option>
-                        {upstreamOptionsForProtocol(row.protocol).map((t) => (
+                        {classifierUpstreamOptions().map((t) => (
                           <option key={t.upstreamId} value={t.upstreamId}>
                             {t.upstreamName}
                             {t.upstreamProtocol !== row.protocol && ` [${t.upstreamProtocol}]`}

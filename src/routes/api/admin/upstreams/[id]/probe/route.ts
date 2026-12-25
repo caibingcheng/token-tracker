@@ -17,12 +17,18 @@ export const POST = withAuth(async (_request: NextRequest, ctx: any) => {
   const upstreamId = Number(paramsResolved.id);
   const upstream = (
     await db
-      .select({ id: upstreamsTable.id })
+      .select({ id: upstreamsTable.id, deviceOnly: upstreamsTable.deviceOnly })
       .from(upstreamsTable)
       .where(eq(upstreamsTable.id, upstreamId))
   )[0];
   if (!upstream) {
     return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
+  }
+  if (upstream.deviceOnly === 1) {
+    return NextResponse.json(
+      { success: false, error: "Device-only provider: host cannot probe or access its keys" },
+      { status: 400 }
+    );
   }
   const probe = await healthTracker.probeNow(upstreamId);
   return NextResponse.json({ success: true, probe });

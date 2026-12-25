@@ -243,7 +243,9 @@ export default function UpstreamModelsManager({
           <h3 className="font-semibold">
             Models for {upstream.name}
             <span className="ml-2 text-xs font-normal text-gray-400">
-              {data?.available.length ?? 0} available on provider · {selected.size} selected
+              {upstream.deviceOnly
+                ? `${selected.size} selected (manual model list)`
+                : `${data?.available.length ?? 0} available on provider · ${selected.size} selected`}
             </span>
           </h3>
           <button
@@ -402,14 +404,20 @@ export default function UpstreamModelsManager({
         </div>
 
         <div className="flex items-center justify-between border-t px-5 py-3">
-          <button
-            type="button"
-            onClick={pull}
-            disabled={loading}
-            className="inline-flex min-h-[40px] items-center text-sm text-gray-500 hover:text-blue-600 disabled:opacity-50 md:min-h-0"
-          >
-            {loading ? "Fetching..." : "↻ Pull from provider"}
-          </button>
+          {upstream.deviceOnly ? (
+            <span className="text-xs text-gray-400">
+              Device-only provider — edit the model list manually in the provider form
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={pull}
+              disabled={loading}
+              className="inline-flex min-h-[40px] items-center text-sm text-gray-500 hover:text-blue-600 disabled:opacity-50 md:min-h-0"
+            >
+              {loading ? "Fetching..." : "↻ Pull from provider"}
+            </button>
+          )}
           <div className="flex gap-2">
             <button
               type="button"

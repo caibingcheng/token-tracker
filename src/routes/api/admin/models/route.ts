@@ -26,6 +26,7 @@ interface UpstreamSummary {
   enabledModels: string[];
   providerId: string;
   useProviderIdPrefix: boolean;
+  deviceOnly: boolean;
   unhealthy: boolean;
   modelUnhealthy: string[];
 }
@@ -119,11 +120,13 @@ export const GET = withAuth(async () => {
     enabledModels: parseEnabledModels(row.enabledModels),
     providerId: row.providerId ?? deriveProviderId(row.name),
     useProviderIdPrefix: row.useProviderIdPrefix === 1,
+    deviceOnly: row.deviceOnly === 1,
     unhealthy: upstreamUnhealthy.has(row.id),
     modelUnhealthy: Array.from(upstreamModelUnhealthy.get(row.id) ?? []),
   }));
 
-  const upstreamRoutes = rows.map(toUpstreamRoute);
+  // 路由模拟是 host/直连视角：device-only provider 不参与（只有绑定设备 plan 才能用）
+  const upstreamRoutes = rows.filter((row: any) => row.deviceOnly !== 1).map(toUpstreamRoute);
 
   // 命名路由 + 目标池（join upstream 取 classifier 名供 UI 展示）
   const routeRows = await db

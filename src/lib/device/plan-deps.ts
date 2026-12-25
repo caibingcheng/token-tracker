@@ -4,19 +4,33 @@
 //
 // apiKeyOf：lease 需要 key 明文，但 plan 结果里**不放**明文（避免将来被直接回显）。
 // 明文只在本次请求的闭包里驻留，不落盘、不进日志。
+// device-only provider 的 key 中心无法解密：改为按 deviceId 取设备封密副本（deviceSealOf），
+// 由绑定设备用自己的私钥解封。
 import { createProxyDeps, loadPlainUpstreamKeysWithIds } from "@/lib/gateway/proxy-deps";
 import { withSkipCache } from "@/lib/db/cache";
 import type { PlanDeps } from "@/lib/gateway/plan";
+import {
+  getUpstreamDeviceOnly,
+  loadSealedKeysForDevice,
+} from "@/lib/device/upstream-bindings";
 
-export function createPlanDeps(): {
+export function createPlanDeps(deviceId: number): {
   deps: PlanDeps;
   apiKeyOf: (keyId: number) => string | null;
+  deviceSealOf: (keyId: number) => string | null;
 } {
   const proxy = createProxyDeps();
   const apiKeys = new Map<number, string>();
+  const deviceSeals = new Map<number, string>();
   const deps: PlanDeps = {
-    loadUpstreams: proxy.loadUpstreams,
+    // 只有「绑定当前 device 的 device-only provider」会出现在该上下文的候选池
+    loadUpstreams: () => proxy.loadUpstreams(deviceId),
     resolveUpstreamKeys: async (upstreamId) => {
+      if (await getUpstreamDeviceOnly(upstreamId)) {
+        const keys = await loadSealedKeysForDevice(upstreamId, deviceId);
+        for (const key of keys) deviceSeals.set(key.id, key.seal);
+        return keys.map((key) => ({ id: key.id, apiKey: "", deviceKeySeal: key.seal }));
+      }
       const keys = await withSkipCache(() => loadPlainUpstreamKeysWithIds(upstreamId));
       for (const key of keys) apiKeys.set(key.id, key.apiKey);
       return keys;
@@ -32,5 +46,9 @@ export function createPlanDeps(): {
     onClassifierUsage: proxy.onUsage,
     log: proxy.log,
   };
-  return { deps, apiKeyOf: (keyId) => apiKeys.get(keyId) ?? null };
+  return {
+    deps,
+    apiKeyOf: (keyId) => apiKeys.get(keyId) ?? null,
+    deviceSealOf: (keyId) => deviceSeals.get(keyId) ?? null,
+  };
 }

@@ -4,6 +4,7 @@ import { withSkipCache } from "@/lib/db/cache";
 import { decryptSecret, safeCompare, GatewaySecretMissingError } from "./crypto";
 import { virtualKeyFingerprint } from "./vk-fingerprint";
 import type { ProxyDeps, RecordUsageMeta } from "./proxy";
+import { getUpstreamDeviceOnly, loadDeviceOnlyBindings } from "@/lib/device/upstream-bindings";
 import type { UpstreamRoute, NamedRoute, NamedRouteTarget } from "./model-router";
 import { parseEnabledModels } from "./model-router";
 import type { Protocol } from "./model-router";
@@ -30,6 +31,8 @@ export async function loadPlainUpstreamKeysWithIds(
   upstreamId: number
 ): Promise<{ id: number; apiKey: string }[]> {
   await initDatabase();
+  // device-only provider 的 keys 只以设备公钥封密存在：host 永不尝试解密（fail-closed）
+  if (await getUpstreamDeviceOnly(upstreamId)) return [];
   const rows = await db
     .select()
     .from(upstreamKeysTable)
@@ -62,6 +65,8 @@ async function probeUpstream(
     await db.select().from(upstreamsTable).where(eq(upstreamsTable.id, upstreamId))
   )[0];
   if (!upstream) return { ok: false };
+  // device-only provider：host 无法解密 key，也不参与探活（健康只由绑定设备真实请求 report 驱动）
+  if (upstream.deviceOnly === 1) return { ok: false };
 
   let model: string | null = upstream.healthCheckModel ?? null;
   if (!model) {
@@ -131,7 +136,13 @@ const healthPersistence: HealthPersistence = {
     const rows = await db
       .select({ id: upstreamsTable.id })
       .from(upstreamsTable)
-      .where(and(eq(upstreamsTable.healthStatus, "unhealthy"), eq(upstreamsTable.enabled, 1)));
+      .where(
+        and(
+          eq(upstreamsTable.healthStatus, "unhealthy"),
+          eq(upstreamsTable.enabled, 1),
+          eq(upstreamsTable.deviceOnly, 0)
+        )
+      );
     return rows.map((r: any) => r.id);
   },
 
@@ -335,12 +346,21 @@ export function createProxyDeps(): ProxyDeps {
       return withSkipCache(() => loadPlainUpstreamKeys(upstreamId));
     },
 
-    async loadUpstreams() {
+    async loadUpstreams(deviceId?: number | null) {
       await initDatabase();
       return withSkipCache(async () => {
         const rows = await db.select().from(upstreamsTable).orderBy(upstreamsTable.priority);
+        // device-only provider 只在「绑定设备的 relay plan」上下文可见；
+        // 直连（无 deviceId）与其他设备都看不到（模型路由/命名路由/auto 展开一致过滤）。
+        const { deviceOnlyIds, boundDeviceIdsByUpstream } = await loadDeviceOnlyBindings();
         return rows
-          .filter((row: any) => row.enabled === 1)
+          .filter((row: any) => {
+            if (row.enabled !== 1) return false;
+            const id = Number(row.id);
+            if (!deviceOnlyIds.has(id)) return true;
+            if (deviceId === undefined || deviceId === null) return false;
+            return boundDeviceIdsByUpstream.get(id)?.has(deviceId) ?? false;
+          })
           .map(
           (row: any): UpstreamRoute => ({
             id: row.id,
@@ -355,6 +375,7 @@ export function createProxyDeps(): ProxyDeps {
             classifierModels: row.classifierModels ?? null,
             providerId: row.providerId ?? null,
             useProviderIdPrefix: row.useProviderIdPrefix === 1,
+            deviceOnly: row.deviceOnly === 1,
           })
         );
       });
@@ -468,7 +489,11 @@ quota: {
 
     health: {
       isHealthy: (upstreamId) => healthTracker.isHealthy(upstreamId),
-      markUnhealthy: (upstreamId) => healthTracker.markUnhealthy(upstreamId),
+      markUnhealthy: async (upstreamId) => {
+        // device-only provider 不参与探活（否则探活失败会把 givenUp 累积上来，永久踢出兜底链）
+        const deviceOnly = await getUpstreamDeviceOnly(upstreamId).catch(() => false);
+        await healthTracker.markUnhealthy(upstreamId, { skipProbe: deviceOnly });
+      },
       markHealthy: (upstreamId) => healthTracker.markHealthy(upstreamId),
       isModelHealthy: (upstreamId, model) => healthTracker.isModelHealthy(upstreamId, model),
       markModelUnhealthy: (upstreamId, model) => healthTracker.markModelUnhealthy(upstreamId, model),

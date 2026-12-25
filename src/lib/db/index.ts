@@ -22,6 +22,8 @@ let devicesTable: any;
 let devicePairingsTable: any;
 let devicePlansTable: any;
 let deviceLatencyBucketsTable: any;
+let upstreamDeviceBindingsTable: any;
+let upstreamKeySealsTable: any;
 let initialized = false;
 // in-flight 初始化：并发调用 initDatabase()（多路由同时冷启动）只开一个连接、只跑一遍
 // DDL/迁移。失败置空，允许下次重试；成功则靠 initialized 短路。
@@ -166,6 +168,7 @@ async function ensureClient() {
       health_updated_at TEXT,
       provider_id TEXT,
       use_provider_id_prefix INTEGER NOT NULL DEFAULT 0,
+      device_only INTEGER NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
     CREATE TABLE IF NOT EXISTS upstream_keys (
@@ -327,6 +330,20 @@ async function ensureClient() {
       PRIMARY KEY (device_id, kind, bucket_start)
     );
     CREATE INDEX IF NOT EXISTS idx_device_latency_buckets_start ON device_latency_buckets(bucket_start);
+    CREATE TABLE IF NOT EXISTS upstream_device_bindings (
+      upstream_id INTEGER NOT NULL REFERENCES upstreams(id) ON DELETE CASCADE,
+      device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (upstream_id, device_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_upstream_device_bindings_device ON upstream_device_bindings(device_id);
+    CREATE TABLE IF NOT EXISTS upstream_key_seals (
+      upstream_key_id INTEGER NOT NULL REFERENCES upstream_keys(id) ON DELETE CASCADE,
+      device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      sealed_key TEXT NOT NULL,
+      PRIMARY KEY (upstream_key_id, device_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_upstream_key_seals_device ON upstream_key_seals(device_id);
   `);
 
   // 全时段聚合的归档区（幂等）：一天一行的日总量 + 归档水位/脏天标记。
@@ -384,6 +401,7 @@ async function ensureClient() {
           name: "use_provider_id_prefix",
           definition: "use_provider_id_prefix INTEGER NOT NULL DEFAULT 0",
         },
+        { name: "device_only", definition: "device_only INTEGER NOT NULL DEFAULT 0" },
       ],
     },
   ]);
@@ -468,6 +486,8 @@ async function ensureClient() {
   devicePairingsTable = sqliteModule.devicePairings;
   devicePlansTable = sqliteModule.devicePlans;
   deviceLatencyBucketsTable = sqliteModule.deviceLatencyBuckets;
+  upstreamDeviceBindingsTable = sqliteModule.upstreamDeviceBindings;
+  upstreamKeySealsTable = sqliteModule.upstreamKeySeals;
   console.log("[DB] SQLite initialized at:", dbPath);
 }
 
@@ -523,5 +543,5 @@ export function getDateGroupExpr(
   return sql<string>`strftime('%Y-%m-%d', ${tokenRecords.createdAt}, ${modifiers[0]}, ${modifiers[1]})`;
 }
 
-export { db, tokenRecords, upstreamsTable, upstreamKeysTable, virtualKeysTable, settingsTable, adminAuditLogsTable, upstreamModelHealthTable, namedRoutesTable, namedRouteTargetsTable, modelPricesTable, ingestTokensTable, syncInstancesTable, responseBindingsTable, devicesTable, devicePairingsTable, devicePlansTable, deviceLatencyBucketsTable };
+export { db, tokenRecords, upstreamsTable, upstreamKeysTable, virtualKeysTable, settingsTable, adminAuditLogsTable, upstreamModelHealthTable, namedRoutesTable, namedRouteTargetsTable, modelPricesTable, ingestTokensTable, syncInstancesTable, responseBindingsTable, devicesTable, devicePairingsTable, devicePlansTable, deviceLatencyBucketsTable, upstreamDeviceBindingsTable, upstreamKeySealsTable };
 export type { TokenRecord, NewTokenRecord, NamedRoute, NewNamedRoute, NamedRouteTarget, NewNamedRouteTarget } from "./schema-sqlite";

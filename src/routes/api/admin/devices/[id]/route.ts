@@ -102,6 +102,12 @@ export const DELETE = withAuth(async (request: NextRequest, ctx: any) => {
       fingerprint: removed.fingerprint,
       name: removed.name,
       plansDeleted: removed.plansDeleted,
+      ...(removed.deviceOnlyAffectedUpstreamIds.length > 0
+        ? {
+            deviceOnlyAffectedUpstreamIds: removed.deviceOnlyAffectedUpstreamIds,
+            deviceOnlyDisabledUpstreamIds: removed.deviceOnlyDisabledUpstreamIds,
+          }
+        : {}),
     },
   });
   invalidateQueryCache();

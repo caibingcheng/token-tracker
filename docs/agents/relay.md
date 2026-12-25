@@ -203,6 +203,16 @@ plan 请求带 `relayVersion`，中心维护 `MIN_RELAY_VERSION`（`src/routes/a
 | 客户端几分钟收不到任何字节，`/pair` 页 report latency 长期 `—`，`relay_gap_count` 增长 | 上游连上了但不回响应头（中转挂死 / 连接黑洞）：请求卡在取响应头，走不到 `finish()` → 无 report、plan 10min 后过期计入 gap | 看 relay 日志的 `hop N upX ...: timeout` 定位具体 upstream；单次等待已被 `OUTBOUND_HEADERS_TIMEOUT_MS` 收敛到 120s，仍慢说明是多个 key/hop 逐个超时 |
 | `relay_gap_count` 增长 | relay 崩溃/断网导致 report 丢失 | 丢失即丢失（无本地库）；该 vk 配额最多紧 10 分钟 |
 
+## device-only provider（仅绑定设备可用）
+
+- 归属与绑定：provider（`upstreams` 行）置 `device_only=1` 并绑定 ≥1 台已存在且未撤销的 device（`upstream_device_bindings`，可绑多台）。绑定的 device 是唯一的请求出口：host 与未绑定的 device 都看不到该 provider（`loadUpstreams(deviceId)` 按上下文过滤；直连 / 其他设备 plan 的模型候选池里没有它）。
+- 密钥边界：admin 输入 key 时由 host 用每台绑定设备的 **公钥** 封密（`sealDeviceKey` → `upstream_key_seals` 每设备一份），`upstream_keys.api_key_encrypted` 只留占位 marker。**host 永远无法解密**；设备被删除 / 重新配对换公钥后对应封密永久失效 → provider 无绑定设备或无 seal 时自动 `enabled=0`，必须删除重建（不能在 host 恢复 keys）。
+- 新增绑定设备：已有 keys 时 host 无法把旧密文重新封给新设备，必须同请求重新输入全部 keys（`PATCH /api/admin/upstreams/:id` 的 `keys`，整体替换 key 集并重封给全部绑定设备）。普通 provider 可转 device-only（host 解密现有 keys 后重新封密，单事务），不可转回。
+- plan 下发：流程与普通 hop 一致，但 device-only hop **没有 `keyLease`**，额外携带 `deviceKeySeal`（该设备公钥封密的 key 密文）+ hop 元数据（`url` / `proxyUrl` / `headers` / `requiresPrivateNetwork` / `protocol` / `leaseExpiresAt`）。relay 的 `resolveHopLease()` 用本机 state 里的 **设备私钥** 解封（`openDeviceKey`，AAD 绑定 upstreamId|keyId），再以同样方式执行重试/failover/健康上报。
+- host 侧限制：任何需要真实 key 的 host 操作都不可用（API 返回 400，UI 隐藏按钮/输入）——直连 /v1、定时探活、Probe now、test / test-all-models、fetch-models（模型列表手写）、余额刷新、LLM 分类器。device-only provider **不能作为分类器**，但可以作为 named route 目标（显式目标与 auto 目标展开都只在绑定设备 plan 的上下文中生效）。运行时若存量配置把它指向分类器，回退 priority 链首。
+- 健康状态：不跑 host 探活（定时探活 load 过滤 device_only；report 触发的 `markUnhealthy` 跳过 timer，防探活恒失败累积 givenUp），只由绑定设备真实请求的 report 驱动（winner → healthy，401/网络全 key 覆盖 → unhealthy，403/404 → model 级 TTL）。
+- 设备移除/换公钥：删除 device 或 reauth 后公钥变化会清理其 `upstream_device_bindings` + `upstream_key_seals`；若某 device-only provider 因此无绑定设备（或有 key 却无任何 seal）→ 自动 `enabled=0` 停用，`unrecoverable` 标记只能删除重建。
+
 ## 安全边界（必须知道）
 
 - **relay 被攻破 = 已下发的 upstream key 泄露**（60s TTL 内的 lease）。缓解手段只能是 per-device 部署（每台 relay 用不同的 upstream key 账号，泄露后单独删 key 即可）。

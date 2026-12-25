@@ -59,6 +59,7 @@ export const upstreams = sqliteTable("upstreams", {
   classifierModels: text("classifier_models"), // JSON: [{model, type, maxInputTokens?, path?}]，声明该 upstream 可作分类器的模型；NULL = 无
   providerId: text("provider_id"), // provider 命名空间 id（默认由 name 推导；开启前缀时对外暴露为 <providerId>/<model>）
   useProviderIdPrefix: integer("use_provider_id_prefix").notNull().default(0), // 1 = 模型必须以 <providerId>/<model> 访问，转发前置内部剥离
+  deviceOnly: integer("device_only").notNull().default(0), // 1 = 仅绑定设备可用；keys 以设备公钥封密，host 无法解密
   createdAt: text("created_at").$defaultFn(() => new Date().toISOString()),
 });
 
@@ -269,6 +270,40 @@ export const devices = sqliteTable("devices", {
 
 export type Device = typeof devices.$inferSelect;
 export type NewDevice = typeof devices.$inferInsert;
+
+// device-only provider ↔ 设备绑定（多对多）。keys 为每台绑定设备各存一份设备公钥封密。
+// 删除设备/解绑会把对应 binding + seals 一并清掉；最后一台设备消失后 provider 停用待删除重建。
+export const upstreamDeviceBindings = sqliteTable("upstream_device_bindings", {
+  upstreamId: integer("upstream_id")
+    .notNull()
+    .references(() => upstreams.id, { onDelete: "cascade" }),
+  deviceId: integer("device_id")
+    .notNull()
+    .references(() => devices.id, { onDelete: "cascade" }),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
+}, (table) => [
+  primaryKey({ columns: [table.upstreamId, table.deviceId] }),
+  index("idx_upstream_device_bindings_device").on(table.deviceId),
+]);
+
+export type UpstreamDeviceBinding = typeof upstreamDeviceBindings.$inferSelect;
+
+// device-only provider 的 key 封密副本：每 (key, 绑定设备) 一条，
+// sealed_key = X25519 临时公钥 + AES-256-GCM（AAD 绑定 upstreamId|keyId），只有设备私钥能解。
+export const upstreamKeySeals = sqliteTable("upstream_key_seals", {
+  upstreamKeyId: integer("upstream_key_id")
+    .notNull()
+    .references(() => upstreamKeys.id, { onDelete: "cascade" }),
+  deviceId: integer("device_id")
+    .notNull()
+    .references(() => devices.id, { onDelete: "cascade" }),
+  sealedKey: text("sealed_key").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.upstreamKeyId, table.deviceId] }),
+  index("idx_upstream_key_seals_device").on(table.deviceId),
+]);
+
+export type UpstreamKeySeal = typeof upstreamKeySeals.$inferSelect;
 
 // 配对会话（RFC 8628）：码本身不落库，只存 sha256。
 export const devicePairings = sqliteTable("device_pairings", {

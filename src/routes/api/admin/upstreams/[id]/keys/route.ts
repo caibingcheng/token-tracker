@@ -6,6 +6,11 @@ import { withAuth } from "@/lib/auth/guard";
 import { encryptSecret, decryptSecret, GatewaySecretMissingError } from "@/lib/gateway/crypto";
 import { computeKeyHint, formatMaskedKey } from "@/lib/gateway/key-hint";
 import { recordAuditLog, extractClientInfo } from "@/lib/admin/audit";
+import {
+  getBoundDevices,
+  insertDeviceOnlyKey,
+  isDeviceOnlyUnrecoverable,
+} from "@/lib/device/upstream-bindings";
 
 // 掩码现算（不落库）：解密 → 脱敏提示位。
 // 缺 master key 属配置错误：上抛给 GET 统一 503（AGENTS 红线「GATEWAY_SECRET 缺失时
@@ -42,14 +47,22 @@ export const GET = withAuth(async (request: NextRequest, ctx: any) => {
       .from(upstreamKeysTable)
       .where(eq(upstreamKeysTable.upstreamId, upstreamId))
       .orderBy(upstreamKeysTable.id);
-    // per-device key 功能已移除：所有 key 都是通用 key（直连/relay 共用）
+    const upstreamRow = (
+      await db
+        .select({ deviceOnly: upstreamsTable.deviceOnly })
+        .from(upstreamsTable)
+        .where(eq(upstreamsTable.id, upstreamId))
+    )[0];
+    const deviceOnly = upstreamRow?.deviceOnly === 1;
+    const boundDevices = deviceOnly ? await getBoundDevices(upstreamId) : [];
+    const sealedLabel = `device-sealed ×${boundDevices.length}`;
     try {
       return NextResponse.json({
         success: true,
         data: rows.map((k: any) => ({
           id: k.id,
           upstreamId: k.upstreamId,
-          maskedKey: maskStoredKey(k),
+          maskedKey: deviceOnly ? sealedLabel : maskStoredKey(k),
           enabled: k.enabled === 1,
           lastStatus: k.lastStatus,
           createdAt: k.createdAt,
@@ -87,6 +100,62 @@ export const POST = withAuth(async (request: NextRequest, ctx: any) => {
       return NextResponse.json({ success: false, error: "Missing required field: apiKey" }, { status: 400 });
     }
 
+    const enabled = body.enabled === undefined ? true : Boolean(body.enabled);
+
+    if (upstream.deviceOnly === 1) {
+      if (await isDeviceOnlyUnrecoverable(upstreamId)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "This device-only provider's keys are unrecoverable; delete and recreate the provider",
+          },
+          { status: 400 }
+        );
+      }
+      const boundDevices = await getBoundDevices(upstreamId);
+      if (boundDevices.length === 0) {
+        return NextResponse.json(
+          { success: false, error: "Device-only provider has no bound devices" },
+          { status: 400 }
+        );
+      }
+      const created = await insertDeviceOnlyKey(
+        upstreamId,
+        apiKey,
+        enabled,
+        boundDevices.map((d) => ({
+          id: d.id,
+          publicKey: d.publicKey,
+          name: d.name,
+          fingerprint: d.fingerprint,
+        }))
+      );
+      const { ip, userAgent } = extractClientInfo(request);
+      await recordAuditLog({
+        action: "upstream_key_created",
+        targetType: "upstream_key",
+        targetId: created.id,
+        ip,
+        userAgent,
+        details: { upstreamId, deviceOnly: true },
+      });
+      return NextResponse.json(
+        {
+          success: true,
+          data: {
+            id: created.id,
+            upstreamId,
+            maskedKey: `device-sealed ×${boundDevices.length}`,
+            enabled: created.enabled,
+            lastStatus: null,
+            createdAt: created.createdAt,
+          },
+        },
+        { status: 201 }
+      );
+    }
+
     let encrypted: string;
     try {
       encrypted = encryptSecret(apiKey);
@@ -95,7 +164,6 @@ export const POST = withAuth(async (request: NextRequest, ctx: any) => {
       throw err;
     }
 
-    const enabled = body.enabled === undefined ? true : Boolean(body.enabled);
     const result = await db
       .insert(upstreamKeysTable)
       .values({

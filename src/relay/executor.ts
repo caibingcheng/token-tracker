@@ -2,7 +2,7 @@
 // 所有策略都来自中心下发的 plan —— relay 不判断路由、不做健康决策、不写库。
 // 循环唯一的 if 就是「这个状态码在 continueOn 里吗」「要不要保留这个失败响应」。
 import type { Protocol } from "@/lib/gateway/model-router";
-import { isLeaseExpired, openLease, type LeasePayload } from "@/lib/gateway/lease";
+import { isLeaseExpired, openDeviceKey, openLease, type LeasePayload } from "@/lib/gateway/lease";
 import { getOutboundDispatcher } from "@/lib/gateway/proxy-dispatcher";
 import { outboundFetch } from "@/lib/gateway/outbound-fetch";
 import { assertOutboundUrlAllowed, privateUpstreamsAllowed } from "@/lib/gateway/url-guard";
@@ -102,7 +102,17 @@ function logHopAttempt(
   );
 }
 
-function normalizeHop(hop: PlanHopWire): Required<PlanHopWire> {
+type NormalizedHop = PlanHopWire & {
+  retries: number;
+  continueOn: string[];
+  stopOn: string[];
+  passthrough: "last-4xx" | "last-business" | null;
+  timeoutMs: number | null;
+  suppressHealth: string[];
+  skipSiblingsOn: string[];
+};
+
+function normalizeHop(hop: PlanHopWire): NormalizedHop {
   return {
     ...hop,
     retries: Math.max(1, Math.floor(Number.isFinite(hop.retries) ? (hop.retries as number) : DEFAULT_RETRIES)),
@@ -113,6 +123,44 @@ function normalizeHop(hop: PlanHopWire): Required<PlanHopWire> {
     suppressHealth: Array.isArray(hop.suppressHealth) ? hop.suppressHealth : [],
     skipSiblingsOn: Array.isArray(hop.skipSiblingsOn) ? hop.skipSiblingsOn : [...DEFAULT_SKIP_SIBLINGS_ON],
   };
+}
+
+// 取 hop 的 lease：
+// - 普通 hop：解开中心 per-plan 的 X25519 lease（AAD 绑定 planId|upstreamId|keyId）
+// - device-only hop：用设备私钥解封中心下发的 deviceKeySeal（AAD 绑定 upstreamId|keyId），
+//   再用 hop 元数据拼出等价 LeasePayload（中心无法解密该 provider 的 key）
+function resolveHopLease(
+  hop: NormalizedHop,
+  plan: PlanWire,
+  devicePrivateKeyPem: string
+): LeasePayload | null {
+  if (hop.deviceKeySeal) {
+    if (!hop.url || !hop.protocol) return null;
+    const apiKey = openDeviceKey(hop.deviceKeySeal, devicePrivateKeyPem, {
+      upstreamId: hop.upstreamId,
+      keyId: hop.keyId,
+    });
+    if (apiKey === null) return null;
+    return {
+      v: 1,
+      planId: plan.planId,
+      upstreamId: hop.upstreamId,
+      keyId: hop.keyId,
+      apiKey,
+      protocol: hop.protocol as Protocol,
+      url: hop.url,
+      proxyUrl: hop.proxyUrl ?? null,
+      headers: hop.headers ?? {},
+      requiresPrivateNetwork: hop.requiresPrivateNetwork === true,
+      expiresAt: hop.leaseExpiresAt,
+    };
+  }
+  if (!hop.keyLease) return null;
+  return openLease(hop.keyLease, devicePrivateKeyPem, {
+    planId: plan.planId,
+    upstreamId: hop.upstreamId,
+    keyId: hop.keyId,
+  });
 }
 
 function matchesCondition(
@@ -363,11 +411,7 @@ async function runPlan(opts: ExecuteOptions, rid: string): Promise<Response> {
 
   hopLoop: for (const hop of hops) {
     if (skipUpstream !== null && hop.upstreamId === skipUpstream) continue;
-    const lease: LeasePayload | null = openLease(hop.keyLease, opts.devicePrivateKeyPem, {
-      planId: plan.planId,
-      upstreamId: hop.upstreamId,
-      keyId: hop.keyId,
-    });
+    const lease: LeasePayload | null = resolveHopLease(hop, plan, opts.devicePrivateKeyPem);
     if (!lease || isLeaseExpired(lease)) {
       // lease 解不开/过期：本端问题，不算上游失败（不参与健康判定）
       console.warn(`[relay] rid=${rid} hop ${hop.hopIndex}: lease unavailable or expired`);

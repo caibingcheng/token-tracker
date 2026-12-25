@@ -26,6 +26,7 @@ import {
   sha256Hex,
 } from "./pairing";
 import { emptyDeviceLatency, latencySummaries, sweepRttBuckets, type DeviceLatency } from "./latency";
+import { cleanupAfterDeviceKeyChanged, cleanupAfterDeviceRemoved } from "./upstream-bindings";
 
 export class PairingLimitError extends Error {
   constructor() {
@@ -286,7 +287,14 @@ export async function authorizePairing(input: {
   code?: string;
   name?: string | null;
 }): Promise<
-  | { ok: true; deviceId: number; fingerprint: string; name: string | null; reauth: boolean }
+  | {
+      ok: true;
+      deviceId: number;
+      fingerprint: string;
+      name: string | null;
+      reauth: boolean;
+      deviceOnlyDisabledUpstreamIds: number[];
+    }
   | { ok: false; reason: "not_found" | "expired" | "not_pending" }
 > {
   await initDatabase();
@@ -308,12 +316,20 @@ export async function authorizePairing(input: {
       .where(eq(devicesTable.fingerprint, row.fingerprint));
     let deviceId: number;
     const reauth = existing.length > 0;
+    let deviceOnlyDisabledUpstreamIds: number[] = [];
     if (existing[0]) {
       deviceId = existing[0].id;
+      const publicKeyChanged = existing[0].publicKey !== row.publicKey;
       await db
         .update(devicesTable)
         .set({ name, publicKey: row.publicKey, revokedAt: null })
         .where(eq(devicesTable.id, deviceId));
+      if (publicKeyChanged) {
+        // 设备换了密钥对（状态文件丢失后重新配对）：旧公钥封密的 device-only keys 永久失效，
+        // 等价于该设备解绑（provider 若因此无剩余设备/seal → 停用待删除重建）
+        const cleaned = await cleanupAfterDeviceKeyChanged(deviceId);
+        deviceOnlyDisabledUpstreamIds = cleaned.disabledUpstreamIds;
+      }
     } else {
       const inserted = await db
         .insert(devicesTable)
@@ -332,7 +348,14 @@ export async function authorizePairing(input: {
       .set({ status: "authorized", name })
       .where(eq(devicePairingsTable.codeHash, row.codeHash));
 
-    return { ok: true as const, deviceId, fingerprint: row.fingerprint, name, reauth };
+    return {
+      ok: true as const,
+      deviceId,
+      fingerprint: row.fingerprint,
+      name,
+      reauth,
+      deviceOnlyDisabledUpstreamIds,
+    };
   });
 }
 
@@ -434,7 +457,13 @@ export async function setDeviceRevoked(id: number, revoked: boolean): Promise<bo
 // 删除设备：清该 device 的 device_plans，token_records 保留但 device_id 置 NULL（不删历史统计）
 export async function deleteDevice(
   id: number
-): Promise<{ fingerprint: string; name: string | null; plansDeleted: number } | null> {
+): Promise<{
+  fingerprint: string;
+  name: string | null;
+  plansDeleted: number;
+  deviceOnlyAffectedUpstreamIds: number[];
+  deviceOnlyDisabledUpstreamIds: number[];
+} | null> {
   await initDatabase();
   return withSkipCache(async () => {
     const rows = await db.select().from(devicesTable).where(eq(devicesTable.id, id));
@@ -451,6 +480,8 @@ export async function deleteDevice(
       .update(tokenRecords)
       .set({ deviceId: null })
       .where(eq(tokenRecords.deviceId, id));
+    // device-only provider 绑定/封密清理：最后一台设备消失 → provider 停用待删除重建
+    const bindingCleanup = await cleanupAfterDeviceRemoved(id);
     await db.delete(devicesTable).where(eq(devicesTable.id, id));
     // 设备选项缓存要重算（该 device 的 device_id 已置 NULL，不再出现在下拉里）
     const { invalidateDeviceOptionsCache } = await import("@/lib/dimension-filter");
@@ -459,6 +490,8 @@ export async function deleteDevice(
       fingerprint: row.fingerprint,
       name: row.name ?? null,
       plansDeleted: plans.length,
+      deviceOnlyAffectedUpstreamIds: bindingCleanup.affectedUpstreamIds,
+      deviceOnlyDisabledUpstreamIds: bindingCleanup.disabledUpstreamIds,
     };
   });
 }

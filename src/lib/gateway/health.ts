@@ -135,11 +135,13 @@ export class HealthTracker {
     return this.states.get(upstreamId) !== "unhealthy";
   }
 
-  async markUnhealthy(upstreamId: number): Promise<void> {
+  async markUnhealthy(upstreamId: number, options?: { skipProbe?: boolean }): Promise<void> {
     await this.ensureLoaded();
     if (this.states.get(upstreamId) === "unhealthy") return;
     this.states.set(upstreamId, "unhealthy");
-    if (!this.timers.has(upstreamId)) {
+    // device-only provider：无 host 探活（健康只由绑定设备真实请求 report 驱动），
+    // 不能挂定时探活，否则探活恒失败会累积 givenUp 把它永久踢出兜底链
+    if (!options?.skipProbe && !this.timers.has(upstreamId)) {
       this.scheduleProbe(upstreamId);
     }
     await this.persist("saveUpstream", upstreamId, true);

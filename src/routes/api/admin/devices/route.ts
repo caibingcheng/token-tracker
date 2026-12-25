@@ -80,7 +80,14 @@ export const POST = withAuth(async (request: NextRequest) => {
     targetId: result.deviceId,
     ip,
     userAgent,
-    details: { fingerprint: result.fingerprint, name: result.name, reauth: result.reauth },
+    details: {
+      fingerprint: result.fingerprint,
+      name: result.name,
+      reauth: result.reauth,
+      ...(result.deviceOnlyDisabledUpstreamIds.length > 0
+        ? { deviceOnlyDisabledUpstreamIds: result.deviceOnlyDisabledUpstreamIds }
+        : {}),
+    },
   });
   invalidateQueryCache();
   return NextResponse.json({

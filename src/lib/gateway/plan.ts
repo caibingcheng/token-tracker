@@ -60,7 +60,8 @@ export type PlanPassthrough = "last-4xx" | "last-business" | null;
 
 export interface PlanKey {
   id: number;
-  apiKey: string;
+  apiKey: string; // device-only hop 为空串（中心无法解密，改用 deviceKeySeal 下发）
+  deviceKeySeal?: string;
 }
 
 export interface PlanHop {
@@ -83,6 +84,8 @@ export interface PlanHop {
   upstreamName: string;
   proxyUrl: string | null;
   headerTransforms: HeaderTransform[];
+  /** 仅内部字段：device-only provider 的 hop（中心不能解密 key，改用设备封密下发） */
+  deviceOnly?: boolean;
 }
 
 export interface BuildPlanInput {
@@ -401,7 +404,7 @@ export async function buildPlan(
               (e) => e.model === route.classifierModel
             ) ?? { model: route.classifierModel, type: "jev-systemone" as const })
           : undefined;
-        if (classifierUpstream && entry) {
+        if (classifierUpstream && entry && !classifierUpstream.deviceOnly) {
           const classifierStart = Date.now();
           const result = await deps.runClassifier({
             upstream: classifierUpstream,
@@ -605,6 +608,7 @@ export async function buildPlan(
         upstreamName: hop.upstream.name,
         proxyUrl: hop.upstream.proxyUrl ?? null,
         headerTransforms: hop.upstream.headerTransforms ?? [],
+        deviceOnly: hop.upstream.deviceOnly === true,
       });
     }
   }
@@ -711,6 +715,7 @@ async function buildSubresourcePlan(
         upstreamName: upstream.name,
         proxyUrl: upstream.proxyUrl ?? null,
         headerTransforms: upstream.headerTransforms ?? [],
+        deviceOnly: upstream.deviceOnly === true,
       });
     }
   }

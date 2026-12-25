@@ -64,6 +64,12 @@ export const POST = withAuth(async (request: NextRequest) => {
       const upstreamId = Number(body.upstreamId);
       const row = (await db.select().from(upstreamsTable).where(eq(upstreamsTable.id, upstreamId)))[0];
       if (row) {
+        if (row.deviceOnly === 1) {
+          return NextResponse.json(
+            { success: false, error: "Device-only provider: host cannot test or access its keys" },
+            { status: 400 }
+          );
+        }
         proxyUrl = decryptProxyUrl(row.proxyUrlEncrypted);
       }
     }

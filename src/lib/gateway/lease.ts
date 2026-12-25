@@ -22,6 +22,11 @@ export const LEASE_WIRE_VERSION = "v1";
 export const LEASE_TTL_MS = 60_000;
 export const LEASE_CLOCK_SKEW_MS = 120_000;
 const HKDF_INFO = "relay-key-lease-v1";
+// device-only provider 的持久 key 封密（封给设备公钥，host 无私钥无法解密）。
+// 与 per-plan lease 用不同 wire 前缀与 HKDF info，互不串用。
+export const DEVICE_KEY_WIRE_VERSION = "dk1";
+const DEVICE_KEY_HKDF_SALT = "relay-device-key-v1";
+const DEVICE_KEY_HKDF_INFO = "device-key-seal-v1";
 
 export interface LeasePayload {
   v: 1;
@@ -127,6 +132,88 @@ export function openLease(
 /** lease 是否已过期（允许 ±120s 时钟漂移） */
 export function isLeaseExpired(payload: LeasePayload, now: number = Date.now()): boolean {
   return payload.expiresAt + LEASE_CLOCK_SKEW_MS < now;
+}
+
+function deriveDeviceKeyKey(shared: Buffer): Buffer {
+  const out = hkdfSync(
+    "sha256",
+    shared,
+    Buffer.from(DEVICE_KEY_HKDF_SALT, "utf8"),
+    Buffer.from(DEVICE_KEY_HKDF_INFO, "utf8"),
+    32
+  );
+  return Buffer.from(out);
+}
+
+function aadDeviceKey(upstreamId: number, keyId: number): Buffer {
+  return Buffer.from(`${DEVICE_KEY_WIRE_VERSION}|${upstreamId}|${keyId}`, "utf8");
+}
+
+/**
+ * 把 upstream key 封给设备公钥（仅需公钥，host 保存密文后无法解密）。
+ * AAD 绑定 upstreamId|keyId，防密文跨 provider/key 挪用。
+ */
+export function sealDeviceKey(
+  apiKey: string,
+  devicePublicKeyB64u: string,
+  ids: { upstreamId: number; keyId: number }
+): string {
+  const { publicKey: ephPub, privateKey: ephPriv } = generateKeyPairSync("x25519");
+  const devicePub = createPublicKey({
+    key: Buffer.from(devicePublicKeyB64u, "base64url"),
+    format: "der",
+    type: "spki",
+  });
+  const shared = diffieHellman({ privateKey: ephPriv, publicKey: devicePub });
+  const key = deriveDeviceKeyKey(shared);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(aadDeviceKey(ids.upstreamId, ids.keyId));
+  const ct = Buffer.concat([
+    cipher.update(Buffer.from(apiKey, "utf8")),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+  return [
+    DEVICE_KEY_WIRE_VERSION,
+    exportX25519PublicKey(ephPub),
+    iv.toString("base64url"),
+    tag.toString("base64url"),
+    ct.toString("base64url"),
+  ].join(".");
+}
+
+/**
+ * 用设备私钥解封 device-only key；任何结构/AAD/解密失败返回 null（fail-closed）。
+ */
+export function openDeviceKey(
+  wire: string,
+  devicePrivateKeyPem: string,
+  expected: { upstreamId: number; keyId: number }
+): string | null {
+  try {
+    const parts = wire.split(".");
+    if (parts.length !== 5 || parts[0] !== DEVICE_KEY_WIRE_VERSION) return null;
+    const [, ephPubB64u, ivB64u, tagB64u, ctB64u] = parts as [string, string, string, string, string];
+    const ephPub = createPublicKey({
+      key: Buffer.from(ephPubB64u, "base64url"),
+      format: "der",
+      type: "spki",
+    });
+    const devicePriv = createPrivateKey({ key: devicePrivateKeyPem, format: "pem", type: "pkcs8" });
+    const shared = diffieHellman({ privateKey: devicePriv, publicKey: ephPub });
+    const key = deriveDeviceKeyKey(shared);
+    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64u, "base64url"));
+    decipher.setAAD(aadDeviceKey(expected.upstreamId, expected.keyId));
+    decipher.setAuthTag(Buffer.from(tagB64u, "base64url"));
+    const plain = Buffer.concat([
+      decipher.update(Buffer.from(ctB64u, "base64url")),
+      decipher.final(),
+    ]);
+    return plain.toString("utf8");
+  } catch {
+    return null;
+  }
 }
 
 /** 生成 relay 侧的持久设备密钥对（PKCS8 PEM + SPKI DER base64url） */

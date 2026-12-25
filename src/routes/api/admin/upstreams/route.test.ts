@@ -5,12 +5,25 @@ import { join } from "path";
 import { NextRequest } from "next/server";
 import { GET as LIST_GET, POST as LIST_POST } from "./route";
 import { GET as ITEM_GET, PATCH } from "./[id]/route";
-import { closeDb, db, initDatabase, tokenRecords, upstreamKeysTable, upstreamsTable } from "@/lib/db";
+import {
+  closeDb,
+  db,
+  devicesTable,
+  initDatabase,
+  tokenRecords,
+  upstreamDeviceBindingsTable,
+  upstreamKeySealsTable,
+  upstreamKeysTable,
+  upstreamsTable,
+} from "@/lib/db";
 import { eq } from "drizzle-orm";
 import { setAdminApiKey, getTokenEpoch, deleteSetting } from "@/lib/auth/settings";
 import { signSessionToken, keyFingerprint } from "@/lib/auth/session";
 import { withSkipCache } from "@/lib/db/cache";
 import { decryptSecret, encryptSecret } from "@/lib/gateway/crypto";
+import { generateDeviceKeypair, openDeviceKey } from "@/lib/gateway/lease";
+import { POST as KEY_POST, GET as KEY_GET } from "./[id]/keys/route";
+import { GET as MODELS_GET } from "./[id]/models/route";
 import { healthTracker } from "@/lib/gateway/proxy-deps";
 import { setOutboundFetchImpl } from "@/lib/gateway/outbound-fetch";
 
@@ -39,8 +52,11 @@ beforeEach(async () => {
   await initDatabase();
   await withSkipCache(async () => {
     await db.delete(tokenRecords);
+    await db.delete(upstreamKeySealsTable);
+    await db.delete(upstreamDeviceBindingsTable);
     await db.delete(upstreamKeysTable);
     await db.delete(upstreamsTable);
+    await db.delete(devicesTable);
   });
   await deleteSetting("token_epoch").catch(() => {});
   await setAdminApiKey(ADMIN_KEY);
@@ -780,6 +796,203 @@ describe("/api/admin/upstreams - model probe configs", () => {
       params: { id: String(id) },
     });
     expect((await get.json()).data.modelProbeConfigs).toEqual([]);
+  });
+});
+
+describe("/api/admin/upstreams - device-only providers", () => {
+  async function seedDevice(fingerprint: string, name: string) {
+    const kp = generateDeviceKeypair();
+    const rows = await withSkipCache(async () =>
+      db
+        .insert(devicesTable)
+        .values({
+          fingerprint,
+          name,
+          publicKey: kp.publicKey,
+          createdAt: new Date().toISOString(),
+        })
+        .returning({ id: devicesTable.id })
+    );
+    return { id: Number(rows[0]!.id), publicKey: kp.publicKey, privateKeyPem: kp.privateKeyPem };
+  }
+
+  it("创建 device-only + 封密 key：host 不可解密，GET 只显示 sealed 标签，models 端点 400", async () => {
+    const token = await makeToken();
+    const dev = await seedDevice(`u-${"1".repeat(32)}`, "dev-a");
+    const createRes = await LIST_POST(
+      req("/api/admin/upstreams", "POST", token, {
+        name: "up-device-only",
+        protocol: "openai",
+        baseUrl: "https://8.8.8.8",
+        enabledModels: ["gpt-a"],
+        deviceOnly: true,
+        deviceIds: [dev.id],
+      })
+    );
+    expect(createRes.status).toBe(201);
+    const { data: created } = (await createRes.json()) as { data: { id: number; deviceOnly: number } };
+    expect(created.deviceOnly).toBe(1);
+
+    const keyRes = await KEY_POST(
+      req(`/api/admin/upstreams/${created.id}/keys`, "POST", token, { apiKey: "sk-dev-secret" }),
+      { params: { id: String(created.id) } }
+    );
+    expect(keyRes.status).toBe(201);
+    const keyJson = (await keyRes.json()) as any;
+    expect(keyJson.data.maskedKey).toBe("device-sealed ×1");
+
+    const keyRows = await withSkipCache(async () =>
+      db.select().from(upstreamKeysTable).where(eq(upstreamKeysTable.upstreamId, created.id))
+    );
+    expect(keyRows).toHaveLength(1);
+    expect(() => decryptSecret(keyRows[0]!.apiKeyEncrypted)).toThrow();
+    const seals = await withSkipCache(async () =>
+      db.select().from(upstreamKeySealsTable)
+    );
+    expect(seals).toHaveLength(1);
+    expect(
+      openDeviceKey(seals[0]!.sealedKey, dev.privateKeyPem, {
+        upstreamId: created.id,
+        keyId: keyRows[0]!.id,
+      })
+    ).toBe("sk-dev-secret");
+
+    const list = await (await LIST_GET(req("/api/admin/upstreams", "GET", token))).json() as any;
+    const row = list.data.find((u: any) => u.id === created.id);
+    expect(row.deviceOnly).toBe(true);
+    expect(row.boundDevices.map((d: any) => d.id)).toEqual([dev.id]);
+    expect(row.unrecoverable).toBe(false);
+
+    const keysGet = await KEY_GET(
+      req(`/api/admin/upstreams/${created.id}/keys`, "GET", token),
+      { params: { id: String(created.id) } }
+    );
+    expect((await keysGet.json() as any).data[0].maskedKey).toBe("device-sealed ×1");
+
+    const modelsRes = await MODELS_GET(
+      req(`/api/admin/upstreams/${created.id}/models`, "GET", token),
+      { params: { id: String(created.id) } }
+    );
+    expect(modelsRes.status).toBe(400);
+  });
+
+  it("新增绑定设备必须重输 keys；解绑最后一台后停用且不可再改", async () => {
+    const token = await makeToken();
+    const devA = await seedDevice(`u-${"2".repeat(32)}`, "dev-a");
+    const devB = await seedDevice(`u-${"3".repeat(32)}`, "dev-b");
+    const createRes = await LIST_POST(
+      req("/api/admin/upstreams", "POST", token, {
+        name: "up-device-only-2",
+        protocol: "openai",
+        baseUrl: "https://8.8.8.8",
+        enabledModels: ["gpt-a"],
+        deviceOnly: true,
+        deviceIds: [devA.id],
+      })
+    );
+    const { data: created } = (await createRes.json()) as { data: { id: number } };
+    await KEY_POST(
+      req(`/api/admin/upstreams/${created.id}/keys`, "POST", token, { apiKey: "sk-one" }),
+      { params: { id: String(created.id) } }
+    );
+
+    // 加设备但不重输 keys → 400
+    const bad = await PATCH(
+      req(`/api/admin/upstreams/${created.id}`, "PATCH", token, {
+        deviceIds: [devA.id, devB.id],
+      }),
+      { params: { id: String(created.id) } }
+    );
+    expect(bad.status).toBe(400);
+
+    // 重输 keys → 成功，两设备各有一份封密，旧 key 被替换
+    const ok = await PATCH(
+      req(`/api/admin/upstreams/${created.id}`, "PATCH", token, {
+        deviceIds: [devA.id, devB.id],
+        keys: ["sk-two"],
+      }),
+      { params: { id: String(created.id) } }
+    );
+    expect(ok.status).toBe(200);
+    const seals = await withSkipCache(async () => db.select().from(upstreamKeySealsTable));
+    expect(seals).toHaveLength(2);
+    const keys = await withSkipCache(async () =>
+      db.select().from(upstreamKeysTable).where(eq(upstreamKeysTable.upstreamId, created.id))
+    );
+    expect(keys).toHaveLength(1);
+    const sealForB = seals.find((s: any) => s.deviceId === devB.id)!;
+    expect(
+      openDeviceKey(sealForB.sealedKey, devB.privateKeyPem, {
+        upstreamId: created.id,
+        keyId: keys[0]!.id,
+      })
+    ).toBe("sk-two");
+
+    // 解绑最后一台（只留 devA 再全解绑）→ 停用 + unrecoverable
+    await PATCH(
+      req(`/api/admin/upstreams/${created.id}`, "PATCH", token, { deviceIds: [devA.id] }),
+      { params: { id: String(created.id) } }
+    );
+    const unbindLast = await PATCH(
+      req(`/api/admin/upstreams/${created.id}`, "PATCH", token, { deviceIds: [] }),
+      { params: { id: String(created.id) } }
+    );
+    expect(unbindLast.status).toBe(200);
+    const list = await (await LIST_GET(req("/api/admin/upstreams", "GET", token))).json() as any;
+    const row = list.data.find((u: any) => u.id === created.id);
+    expect(row.enabled).toBe(false);
+    expect(row.unrecoverable).toBe(true);
+
+    const blocked = await PATCH(
+      req(`/api/admin/upstreams/${created.id}`, "PATCH", token, { deviceIds: [devA.id] }),
+      { params: { id: String(created.id) } }
+    );
+    expect(blocked.status).toBe(400);
+  });
+
+  it("普通 provider 可转 device-only（host 解密后重新封密），不可转回", async () => {
+    const token = await makeToken();
+    const dev = await seedDevice(`u-${"4".repeat(32)}`, "dev-x");
+    const createRes = await LIST_POST(
+      req("/api/admin/upstreams", "POST", token, {
+        name: "up-normal",
+        protocol: "openai",
+        baseUrl: "https://8.8.8.8",
+        enabledModels: ["gpt-a"],
+      })
+    );
+    const { data: created } = (await createRes.json()) as { data: { id: number } };
+    const keyRes = await KEY_POST(
+      req(`/api/admin/upstreams/${created.id}/keys`, "POST", token, { apiKey: "sk-convert" }),
+      { params: { id: String(created.id) } }
+    );
+    const keyId = (await keyRes.json() as any).data.id;
+
+    const conv = await PATCH(
+      req(`/api/admin/upstreams/${created.id}`, "PATCH", token, {
+        deviceOnly: true,
+        deviceIds: [dev.id],
+      }),
+      { params: { id: String(created.id) } }
+    );
+    expect(conv.status).toBe(200);
+    const keys = await withSkipCache(async () =>
+      db.select().from(upstreamKeysTable).where(eq(upstreamKeysTable.id, keyId))
+    );
+    expect(() => decryptSecret(keys[0]!.apiKeyEncrypted)).toThrow();
+    const seals = await withSkipCache(async () => db.select().from(upstreamKeySealsTable));
+    expect(
+      openDeviceKey(seals[0]!.sealedKey, dev.privateKeyPem, {
+        upstreamId: created.id,
+        keyId,
+      })
+    ).toBe("sk-convert");
+
+    const back = await PATCH(
+      req(`/api/admin/upstreams/${created.id}`, "PATCH", token, { deviceOnly: false }),
+      { params: { id: String(created.id) } }
+    );
+    expect(back.status).toBe(400);
   });
 });
 

@@ -187,7 +187,7 @@ export const POST = withDeviceAuth(async (request: NextRequest, device: DeviceCo
       estimatedInputTokens: nonNegativeInt(body.estimatedInputTokens),
     };
 
-    const { deps: planDeps, apiKeyOf } = createPlanDeps();
+    const { deps: planDeps, apiKeyOf, deviceSealOf } = createPlanDeps(device.id);
     const result = await buildPlan(input, planDeps, now);
     if (!result.ok) {
       return planError(result.status, result.error.type, result.error.message);
@@ -205,12 +205,51 @@ export const POST = withDeviceAuth(async (request: NextRequest, device: DeviceCo
     const headerNames = headerNamesOf(body.headerNames);
 
     const wireHops = hops.map((hop) => {
-      const apiKey = apiKeyOf(hop.keyId);
-      if (apiKey === null) throw new Error(`plan: key ${hop.keyId} not resolved`);
-      return {
+      const headers = leaseHeaders(
+        hop.headerTransforms,
+        {
+          sessionId: result.sessionId,
+          model: hop.realModel ?? "",
+          keyName: virtualKey.name,
+          upstream: hop.upstreamName,
+        },
+        headerNames
+      );
+      const base = {
         hopIndex: hop.hopIndex,
         upstreamId: hop.upstreamId,
         keyId: hop.keyId,
+        leaseExpiresAt,
+        realModel: hop.realModel,
+        retries: hop.retries,
+        continueOn: hop.continueOn,
+        stopOn: hop.stopOn,
+        passthrough: hop.passthrough,
+        timeoutMs: hop.timeoutMs,
+        suppressHealth: hop.suppressHealth,
+        skipSiblingsOn: hop.skipSiblingsOn,
+      };
+      if (hop.deviceOnly) {
+        // device-only provider：host 不能解密 key，原样下发「封给该设备公钥」的密文，
+        // 由 relay 用自己的设备私钥解封（额外消息 deviceKeySeal + hop 元数据）
+        const deviceKeySeal = deviceSealOf(hop.keyId);
+        if (deviceKeySeal === null) {
+          throw new Error(`plan: device seal for key ${hop.keyId} not resolved`);
+        }
+        return {
+          ...base,
+          deviceKeySeal,
+          protocol: input.protocol,
+          url: hop.url,
+          proxyUrl: hop.proxyUrl,
+          headers,
+          requiresPrivateNetwork: hop.requiresPrivateNetwork,
+        };
+      }
+      const apiKey = apiKeyOf(hop.keyId);
+      if (apiKey === null) throw new Error(`plan: key ${hop.keyId} not resolved`);
+      return {
+        ...base,
         keyLease: sealLease(
           {
             v: 1,
@@ -221,30 +260,12 @@ export const POST = withDeviceAuth(async (request: NextRequest, device: DeviceCo
             protocol: input.protocol,
             url: hop.url,
             proxyUrl: hop.proxyUrl,
-            headers: leaseHeaders(
-              hop.headerTransforms,
-              {
-                sessionId: result.sessionId,
-                model: hop.realModel ?? "",
-                keyName: virtualKey.name,
-                upstream: hop.upstreamName,
-              },
-              headerNames
-            ),
+            headers,
             requiresPrivateNetwork: hop.requiresPrivateNetwork,
             expiresAt: leaseExpiresAt,
           },
           device.publicKey
         ),
-        leaseExpiresAt,
-        realModel: hop.realModel,
-        retries: hop.retries,
-        continueOn: hop.continueOn,
-        stopOn: hop.stopOn,
-        passthrough: hop.passthrough,
-        timeoutMs: hop.timeoutMs,
-        suppressHealth: hop.suppressHealth,
-        skipSiblingsOn: hop.skipSiblingsOn,
       };
     });
 
