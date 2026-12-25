@@ -34,7 +34,7 @@ if (gen.status !== 0) process.exit(gen.status ?? 1);
 // src/routes 变更（含给已有 route 加方法）自动重跑 codegen：生成物被 tsx watch 看到即重启 API，
 // 否则「新方法 404」会被误判成 Hono 注册 bug（200ms 防抖；新建子目录 recursive 也会命中）
 let regenTimer;
-watch("src/routes", { recursive: true }, () => {
+const routesWatcher = watch("src/routes", { recursive: true }, () => {
   clearTimeout(regenTimer);
   regenTimer = setTimeout(() => {
     const r = spawnSync(process.execPath, ["scripts/gen-routes.mjs"], { stdio: "inherit" });
@@ -75,10 +75,20 @@ function launch(name, args, extraEnv) {
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  // 必须关掉 fs.watch / 定时器：它们会把事件循环钉死，导致子进程已退出 / Ctrl+C 后脚本不退出
+  clearTimeout(regenTimer);
+  routesWatcher.close();
   for (const child of children) {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
   }
-  // 全部子进程退出后事件循环自然结束（readline 随管道关闭），无需主动 exit
+  // 兜底：子进程不响应 SIGTERM 时 2s 后强杀并退出（unref 保证正常路径仍按事件循环自然结束）
+  const force = setTimeout(() => {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+    process.exit(process.exitCode ?? 0);
+  }, 2000);
+  force.unref?.();
 }
 
 process.on("SIGINT", shutdown);
