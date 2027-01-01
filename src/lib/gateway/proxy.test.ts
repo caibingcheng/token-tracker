@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { getDirectDispatcher } from "./proxy-dispatcher";
-import { handleProxyRequest, extractVirtualKeyToken, extractSessionId, stripRawPassthroughPrefix, MAX_SESSION_ID_LENGTH, MAX_RETRY } from "./proxy";
+import { handleProxyRequest, extractVirtualKeyToken, extractSessionId, stripRawPassthroughPrefix, MAX_SESSION_ID_LENGTH, MAX_RETRY, resetAuthFailureLimiter } from "./proxy";
 import type { ProxyDeps } from "./proxy";
 import type { UpstreamRoute, NamedRoute } from "./model-router";
 import { buildSessionId } from "./session";
@@ -46,6 +46,9 @@ function mkDeps(overrides: Partial<ProxyDeps> = {}): ProxyDeps {
     loadUpstreams: vi.fn(async () => [mkUpstream({})]),
     onUsage: vi.fn(async () => {}),
     onComplete: vi.fn(async () => {}),
+    // 归属查询测试默认：默认 vk-good 的 id = 1 拥有所有 response id；
+    // 跨 vk / 无映射 / dep 缺失场景在 responses id ownership describe 里显式覆盖
+    lookupResponseOwner: vi.fn(async () => 1),
     quota: {
       loadUsage: vi.fn(async () => ({ rpm: 0, tpm: 0, dailyTokens: 0, monthlyTokens: 0 })),
     },
@@ -196,6 +199,46 @@ describe("handleProxyRequest - auth", () => {
       deps
     );
     expect(res.status).toBe(401);
+  });
+
+  it("认证失败限流：60 次/分钟后 429 rate_limited，且不再进入 resolveVirtualKey（全表解密）", async () => {
+    resetAuthFailureLimiter();
+    try {
+      for (let i = 0; i < 60; i++) {
+        const res = await handleProxyRequest(
+          makeRequest("/v1/chat/completions", {
+            headers: { authorization: "Bearer vk-bad" },
+            body: { model: "gpt-4o" },
+          }),
+          mkDeps()
+        );
+        expect(res.status).toBe(401);
+      }
+      const resolveVirtualKey = vi.fn(async () => null);
+      const res = await handleProxyRequest(
+        makeRequest("/v1/chat/completions", {
+          headers: { authorization: "Bearer vk-bad" },
+          body: { model: "gpt-4o" },
+        }),
+        mkDeps({ resolveVirtualKey })
+      );
+      expect(res.status).toBe(429);
+      expect((await res.json()).error.type).toBe("rate_limited");
+      expect(resolveVirtualKey).not.toHaveBeenCalled();
+
+      // 合法请求不占失败计数，但桶已满 → 同样被拦（429）；重置后恢复
+      resetAuthFailureLimiter();
+      const ok = await handleProxyRequest(
+        makeRequest("/v1/chat/completions", {
+          headers: { authorization: "Bearer vk-good" },
+          body: { model: "gpt-4o" },
+        }),
+        mkDeps()
+      );
+      expect(ok.status).not.toBe(429);
+    } finally {
+      resetAuthFailureLimiter();
+    }
   });
 });
 
@@ -1805,6 +1848,7 @@ describe("handleProxyRequest - quota", () => {
         enabledModels: ["*"],
         maxRpm: 10,
       })),
+      lookupResponseOwner: vi.fn(async () => VK_ID),
       resolveUpstreamKeys: vi.fn(async () => {
         throw new Error("db read failed");
       }),
@@ -3533,6 +3577,7 @@ describe("handleProxyRequest - responses subresource endpoints", () => {
           enabledModels: ["*"],
           maxRpm: 1,
         })),
+        lookupResponseOwner: vi.fn(async () => VK_ID),
         quota: {
           loadUsage: vi.fn(async () => ({ rpm: 0, tpm: 0, dailyTokens: 0, monthlyTokens: 0 })),
         },
@@ -3856,7 +3901,7 @@ describe("handleProxyRequest - responses id ownership (跨 vk retrieve)", () => 
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("无映射（存量 id）→ 放行", async () => {
+  it("无映射（未知/存量 id）→ 403 fail-closed，且不发上游请求", async () => {
     const { deps } = mkOwnerDeps(async () => null);
     const res = await handleProxyRequest(
       makeRequest("/v1/responses/resp_legacy", {
@@ -3865,8 +3910,23 @@ describe("handleProxyRequest - responses id ownership (跨 vk retrieve)", () => 
       }),
       deps
     );
-    await res.text();
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.type).toBe("forbidden");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("deps 未装配归属查询 → 403 fail-closed，不跳过校验", async () => {
+    const { deps } = mkOwnerDeps(async () => 1, { lookupResponseOwner: undefined });
+    const res = await handleProxyRequest(
+      makeRequest("/v1/responses/resp_1", {
+        method: "GET",
+        headers: { authorization: "Bearer vk-good" },
+      }),
+      deps
+    );
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toContain("Response binding not found");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("responses create 非流式成功 → 记录 response id 归属", async () => {

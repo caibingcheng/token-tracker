@@ -175,6 +175,9 @@ export default function UsageHeatmap({
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <h2 className="text-sm font-semibold text-gray-700">
           Usage Heatmap (Last 365 Days, UTC{offsetLabel})
+          <span className="ml-2 text-xs font-normal text-gray-400">
+            · all time, ignores filters
+          </span>
         </h2>
         <div className="flex items-center gap-1.5 text-xs text-gray-500">
           <span>Less</span>

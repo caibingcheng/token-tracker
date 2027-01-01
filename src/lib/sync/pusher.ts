@@ -51,6 +51,7 @@ export interface SyncRecordRow {
   latencyMs: number | null;
   ttftMs: number | null;
   requestModel: string | null;
+  endpointKind: string | null;
   userAgent: string | null;
   sessionId: string | null;
   createdAt: string;
@@ -99,6 +100,7 @@ async function fetchBatch(cursor: number, limit = BATCH_SIZE): Promise<SyncRecor
         latencyMs: tokenRecords.latencyMs,
         ttftMs: tokenRecords.ttftMs,
         requestModel: tokenRecords.requestModel,
+        endpointKind: tokenRecords.endpointKind,
         userAgent: tokenRecords.userAgent,
         sessionId: tokenRecords.sessionId,
         createdAt: tokenRecords.createdAt,
@@ -131,6 +133,7 @@ function toPayload(row: SyncRecordRow): Record<string, unknown> {
     latencyMs: row.latencyMs ?? null,
     ttftMs: row.ttftMs ?? null,
     requestModel: row.requestModel ?? null,
+    endpointKind: row.endpointKind ?? null,
     userAgent: row.userAgent ?? null,
     sessionId: row.sessionId ?? null,
     createdAt: row.createdAt,

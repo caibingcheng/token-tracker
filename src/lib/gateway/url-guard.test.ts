@@ -24,11 +24,14 @@ import {
 } from "@/lib/gateway/url-guard";
 
 const ORIG_ALLOW = process.env.ALLOW_PRIVATE_UPSTREAMS;
+const ORIG_CENTER = process.env.CENTER_URL;
 
 afterEach(() => {
   lookupMock.mockReset();
   if (ORIG_ALLOW === undefined) delete process.env.ALLOW_PRIVATE_UPSTREAMS;
   else process.env.ALLOW_PRIVATE_UPSTREAMS = ORIG_ALLOW;
+  if (ORIG_CENTER === undefined) delete process.env.CENTER_URL;
+  else process.env.CENTER_URL = ORIG_CENTER;
 });
 
 describe("isPrivateIpv4", () => {
@@ -423,6 +426,38 @@ describe("assertOutboundUrlAllowed（运行时统一出站校验）", () => {
       ["http://192.168.1.10:3000/ingest/records", "sync"],
     ] as const) {
       expect(() => assertOutboundUrlAllowed(url, scope), url).not.toThrow();
+    }
+  });
+
+  // 中心例外：sync 放行 CENTER_URL 自己那一台（内网自建中心），不放开其他内网目标
+  it("中心例外：CENTER_URL 是内网字面 IP 时，sync 放行它自己，upstream/proxy 仍拒", () => {
+    process.env.CENTER_URL = "http://192.168.1.10:3000";
+    const centerUrl = "http://192.168.1.10:3000/api/device/plan";
+    expect(() => assertOutboundUrlAllowed(centerUrl, "sync")).not.toThrow();
+    expect(isOutboundUrlAllowed(centerUrl, "upstream")).toBe(false);
+    expect(isOutboundUrlAllowed(centerUrl, "proxy")).toBe(false);
+    // 同网段的其他内网目标在 sync 下仍被拒
+    expect(isOutboundUrlAllowed("http://192.168.1.11:3000/x", "sync")).toBe(false);
+    expect(isOutboundUrlAllowed("http://10.0.0.5:3000/x", "sync")).toBe(false);
+  });
+
+  it("中心例外：CENTER_URL 是 .local 名时，sync 放行该名，其他私网仍拒", () => {
+    process.env.CENTER_URL = "http://box.local:3000";
+    expect(isOutboundUrlAllowed("http://box.local:3000/api/device/plan", "sync")).toBe(true);
+    // 域名不在 URL 层分类（只认字面 IP），非中心域名/其他私网交给连接时 lookup（见 outbound-guard 测试）
+    expect(isOutboundUrlAllowed("http://192.168.1.10:3000/x", "sync")).toBe(false);
+  });
+
+  it("中心例外：CENTER_URL 是公网域名时，私网目标仍被拒（不因中心公网而放开内网）", () => {
+    process.env.CENTER_URL = "https://center.example.com";
+    expect(isOutboundUrlAllowed("http://192.168.1.10:3000/x", "sync")).toBe(false);
+    expect(isOutboundUrlAllowed("http://127.0.0.1:3000/x", "sync")).toBe(true); // loopback 例外照旧
+  });
+
+  it("中心例外：链路本地/元数据地址永不放行（即使写成 CENTER_URL）", () => {
+    for (const center of ["http://169.254.169.254", "http://[fe80::1]:3000"]) {
+      process.env.CENTER_URL = center;
+      expect(isOutboundUrlAllowed(`${center}/latest/meta-data/`, "sync"), center).toBe(false);
     }
   });
 

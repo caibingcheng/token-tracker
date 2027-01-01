@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Token Tracker Relay</title>
+    <style>
+      /* 设计 tokens 对齐主站（Tailwind 默认灰阶 + blue-600 主色）。浅色为默认，深色由
+         html[data-theme="dark"] 覆盖（渲染层按「偏好 light/dark/system + 系统暗色」解析后写入）。 */
+      :root {
+        color-scheme: light;
+        --bg: #f9fafb;
+        --card: #ffffff;
+        --divider: #f3f4f6;
+        --border: #d1d5db;
+        --text: #111827;
+        --text-soft: #374151;
+        --text-muted: #6b7280;
+        --subtle-bg: #f9fafb;
+        --hover-bg: #f3f4f6;
+        --input-bg: #ffffff;
+        --primary: #2563eb;
+        --primary-hover: #1d4ed8;
+        --success: #15803d;
+        --warning: #b45309;
+        --danger: #dc2626;
+        --disabled-bg: #e5e7eb;
+        --disabled-text: #6b7280;
+        --dot-idle: #9ca3af;
+        --ring: #2563eb;
+        --danger-hover: #b91c1c;
+        --tip-bg: #111827;
+        --tip-fg: #f9fafb;
+        --shadow: 0 1px 3px rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+        --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #111827;
+        --card: #1f2937;
+        --divider: #374151;
+        --border: #4b5563;
+        --text: #f3f4f6;
+        --text-soft: #d1d5db;
+        --text-muted: #9ca3af;
+        --subtle-bg: #111827;
+        --hover-bg: #374151;
+        --input-bg: #111827;
+        --primary: #2563eb;
+        --primary-hover: #3b82f6;
+        --success: #4ade80;
+        --warning: #fbbf24;
+        --danger: #f87171;
+        --disabled-bg: #374151;
+        --disabled-text: #9ca3af;
+        --dot-idle: #6b7280;
+        --ring: #60a5fa;
+        --danger-hover: #ef4444;
+        --tip-bg: #374151;
+        --tip-fg: #f3f4f6;
+        --shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      /* UA 的 [hidden] 会被下面的 display 规则盖掉，必须显式置 !important */
+      [hidden] {
+        display: none !important;
+      }
+      html,
+      body {
+        margin: 0;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        min-height: 100vh;
+        padding: 12px 14px 14px;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.45 var(--font-sans);
+      }
+      .card {
+        background: var(--card);
+        border-radius: 8px;
+        box-shadow: var(--shadow);
+        margin-bottom: 8px;
+      }
+      /* 三张卡统一：头行左侧标题、右侧本卡动作（状态卡动作组 / 设置卡 tab / 日志卡版本号） */
+      .card-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px 12px;
+        min-height: 32px;
+        padding: 4px 14px;
+        border-bottom: 1px solid var(--divider);
+      }
+      h2 {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text);
+        margin: 0;
+      }
+      .card-body {
+        padding: 8px 14px 10px;
+      }
+      /* label | value 两列，96px 列宽按英文最长 label（Device name / Last plan）定 */
+      .row {
+        display: grid;
+        grid-template-columns: 96px 1fr;
+        gap: 10px;
+        align-items: center;
+        min-height: 28px;
+        font-size: 13px;
+      }
+      .row > .label {
+        display: inline-flex;
+        align-items: center;
+        color: var(--text-muted);
+        white-space: nowrap;
+      }
+      .row > .value {
+        min-width: 0;
+        color: var(--text-soft);
+        overflow-wrap: anywhere;
+      }
+      /* 表单行（含输入框 + hint）：label 贴输入框首行，不跟着 hint 垂直居中下坠 */
+      .row.form {
+        align-items: start;
+      }
+      .row.form > .label {
+        padding-top: 5px;
+      }
+      .mono {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        color: var(--text);
+        overflow-wrap: anywhere;
+      }
+      /* 运行状态圆点由 #runState 的 class（ok = 运行中）驱动，JS 只改文本。
+         圆点挂到列间空隙里（负左边距），让「已停止/运行中」与其它 value 同一左边线 */
+      #runState::before {
+        content: "";
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--dot-idle);
+        margin-left: -13px;
+        margin-right: 6px;
+        vertical-align: 1px;
+      }
+      #runState.ok::before {
+        background: var(--success);
+      }
+      .version {
+        font-size: 12px;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+      }
+      .ok {
+        color: var(--success);
+      }
+      .warn {
+        color: var(--warning);
+      }
+      .error {
+        color: var(--danger);
+      }
+      .row-tools {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 5px;
+      }
+      button {
+        font: inherit;
+        font-size: 12px;
+        min-height: 25px;
+        padding: 2px 9px;
+        border-radius: 5px;
+        border: 1px solid transparent;
+        background: var(--primary);
+        color: #fff;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button:hover:not(:disabled) {
+        background: var(--primary-hover);
+      }
+      button.secondary {
+        background: var(--card);
+        color: var(--text-soft);
+        border-color: var(--border);
+      }
+      button.secondary:hover:not(:disabled) {
+        background: var(--hover-bg);
+      }
+      button:disabled {
+        cursor: default;
+      }
+      button:disabled:not(.secondary) {
+        background: var(--disabled-bg);
+        color: var(--disabled-text);
+      }
+      button.secondary:disabled {
+        color: var(--disabled-text);
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      textarea:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: 1px;
+      }
+      .inline-tools {
+        display: inline-flex;
+        gap: 4px;
+        margin-left: 6px;
+        vertical-align: middle;
+      }
+      .inline-tools button {
+        min-height: 20px;
+        padding: 0 6px;
+        font-size: 11px;
+      }
+      /* pending 时配对行内嵌配对码 chip + 复制按钮；窄窗口换行 */
+      #pairBox {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-left: 8px;
+        vertical-align: middle;
+      }
+      #pairCode {
+        font: 600 13px/1.2 var(--font-mono);
+        letter-spacing: 0.08em;
+        color: var(--text);
+        padding: 2px 8px;
+        border: 1px dashed var(--border);
+        border-radius: 4px;
+        background: var(--subtle-bg);
+      }
+      .tabs {
+        display: inline-flex;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        overflow: hidden;
+        background: var(--card);
+      }
+      .tab {
+        min-height: 22px;
+        padding: 1px 9px;
+        font-size: 12px;
+        font-weight: 500;
+        border: 0;
+        border-radius: 0;
+        background: var(--card);
+        color: var(--text-muted);
+      }
+      .tab:hover:not(:disabled) {
+        background: var(--hover-bg);
+        color: var(--text);
+      }
+      .tab.active,
+      .tab.active:hover:not(:disabled) {
+        background: var(--primary);
+        color: #fff;
+      }
+      input[type="text"],
+      input[type="url"],
+      input[type="number"],
+      select,
+      textarea {
+        width: 100%;
+        padding: 3px 7px;
+        font: inherit;
+        font-size: 13px;
+        color: var(--text);
+        background: var(--input-bg);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+      }
+      input::placeholder {
+        color: var(--text-muted);
+      }
+      input[type="url"],
+      input[type="text"],
+      input[type="number"],
+      select {
+        height: 26px;
+      }
+      input[type="number"] {
+        width: 110px;
+      }
+      select {
+        padding: 0 4px;
+      }
+      textarea {
+        min-height: 152px;
+        resize: vertical;
+        font-family: var(--font-mono);
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      /* 说明文字改问号 + hover/focus tooltip，不占版面 */
+      .tip {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 14px;
+        height: 14px;
+        margin-left: 4px;
+        border-radius: 50%;
+        border: 1px solid var(--border);
+        color: var(--text-muted);
+        font-size: 10px;
+        line-height: 1;
+        cursor: help;
+        position: relative;
+        flex: none;
+      }
+      .tip:hover {
+        color: var(--text);
+        border-color: var(--text-muted);
+      }
+      .tip::after {
+        content: attr(data-tip);
+        position: absolute;
+        top: calc(100% + 6px);
+        left: -8px;
+        z-index: 10;
+        width: max-content;
+        max-width: 280px;
+        padding: 6px 8px;
+        border-radius: 4px;
+        background: var(--tip-bg);
+        color: var(--tip-fg);
+        box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+        font: 12px/1.5 var(--font-sans);
+        text-align: left;
+        white-space: normal;
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 0.12s;
+        pointer-events: none;
+      }
+      .tip:hover::after,
+      .tip:focus-visible::after {
+        opacity: 1;
+        visibility: visible;
+      }
+      /* YAML 面板：问号单独一行贴右，避免压住 textarea 的滚动条 */
+      .pane-head {
+        display: flex;
+        justify-content: flex-end;
+        margin-bottom: 4px;
+      }
+      .pane-head .tip {
+        margin-left: 0;
+      }
+      .pane-head .tip::after {
+        left: auto;
+        right: -4px;
+      }
+      /* 语言 / 主题 / 开机自启：单行内联（label 在控件左侧） */
+      .inline-settings {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 14px;
+        padding-top: 8px;
+        margin-top: 4px;
+        border-top: 1px solid var(--divider);
+        font-size: 13px;
+      }
+      .inline-settings label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--text-muted);
+        white-space: nowrap;
+      }
+      .inline-settings label.check {
+        color: var(--text-soft);
+        cursor: pointer;
+      }
+      .inline-settings select {
+        width: auto;
+        min-width: 112px;
+      }
+      .inline-settings input[type="checkbox"] {
+        width: 14px;
+        height: 14px;
+        margin: 0;
+      }
+      .card-foot {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 14px;
+        border-top: 1px solid var(--divider);
+      }
+      #msg {
+        font-size: 12px;
+        color: var(--text-muted);
+        overflow-wrap: anywhere;
+      }
+      /* 日志卡吃掉剩余高度：窗口拉高只长日志区，pre 内部滚动 */
+      .card.log {
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
+        margin-bottom: 0;
+      }
+      /* basis 0：只吃剩余空间，长日志在 pre 内部滚动，绝不把整页撑出滚动条 */
+      .card.log pre {
+        flex: 1 1 0;
+        min-height: 96px;
+      }
+      .card.log .row-tools button {
+        min-height: 20px;
+        padding: 0 7px;
+        font-size: 11px;
+      }
+      button.danger {
+        background: var(--danger);
+      }
+      button.danger:hover:not(:disabled) {
+        background: var(--danger-hover);
+      }
+      /* 破坏性操作（停止/重启/重新配对/改连接配置）的确认弹窗 */
+      .overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        background: rgb(0 0 0 / 0.45);
+      }
+      .dialog {
+        width: 100%;
+        max-width: 340px;
+        padding: 14px 16px;
+        border-radius: 8px;
+        background: var(--card);
+        color: var(--text);
+        box-shadow: 0 8px 24px rgb(0 0 0 / 0.3);
+      }
+      .dialog h3 {
+        margin: 0 0 6px;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .dialog p {
+        margin: 0 0 12px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--text-soft);
+      }
+      .dialog-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+      }
+      pre {
+        margin: 0;
+        padding: 7px 14px;
+        min-height: 96px;
+        overflow: auto;
+        background: var(--subtle-bg);
+        border-radius: 0 0 8px 8px;
+        font: 12px/1.5 var(--font-mono);
+        color: var(--text-muted);
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+    </style>
+  </head>
+  <body>
+    <section class="card">
+      <div class="card-head">
+        <h2 data-i18n="h2.status">Status</h2>
+        <div class="row-tools">
+          <button id="startBtn" data-i18n="btn.start">Start</button>
+          <button id="stopBtn" class="secondary" data-i18n="btn.stop">Stop</button>
+          <button id="restartBtn" class="secondary" data-i18n="btn.restart">Restart</button>
+          <button id="reauthBtn" class="secondary" data-i18n="btn.reauth">Reauth</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="row">
+          <span class="label" data-i18n="row.state">State</span>
+          <span class="value" id="runState">—</span>
+        </div>
+        <div class="row">
+          <span class="label" data-i18n="row.baseUrl">Base URL</span>
+          <span class="value">
+            <code class="mono" id="baseUrl">—</code>
+            <span class="inline-tools">
+              <button id="copyBtn" class="secondary" data-i18n="btn.copy">Copy</button>
+            </span>
+          </span>
+        </div>
+        <div class="row">
+          <span class="label" data-i18n="row.pairing">Pairing</span>
+          <span class="value">
+            <span id="pairState">—</span>
+            <span id="pairBox" hidden>
+              <code id="pairCode">—</code>
+              <span class="inline-tools">
+                <button id="copyPairBtn" class="secondary" data-i18n="btn.copyCode">Copy code</button>
+              </span>
+            </span>
+          </span>
+        </div>
+        <div class="row">
+          <span class="label" data-i18n="row.fingerprint">Fingerprint</span>
+          <span class="value mono" id="fingerprint">—</span>
+        </div>
+        <div class="row">
+          <span class="label" data-i18n="row.lastPlan">Last plan</span>
+          <span class="value" id="lastPlan">—</span>
+        </div>
+        <div class="row">
+          <span class="label" data-i18n="row.latency">Latency</span>
+          <span class="value" id="latency">—</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 data-i18n="h2.settings">Settings</h2>
+        <div class="tabs">
+          <button id="tabUi" class="tab active" data-i18n="tab.ui">Form</button>
+          <button id="tabYaml" class="tab" data-i18n="tab.yaml">YAML</button>
+        </div>
+      </div>
+
+      <div class="card-body" id="paneUi">
+        <div class="row form">
+          <label class="label" for="centerUrl"
+            ><span data-i18n="field.centerUrl">Center URL</span
+            ><span class="tip" tabindex="0" data-i18n-tip="hint.centerUrl">?</span></label
+          >
+          <span class="value">
+            <input id="centerUrl" type="url" placeholder="https://center.example.com" spellcheck="false" />
+          </span>
+        </div>
+        <div class="row form">
+          <label class="label" for="deviceName" data-i18n="field.deviceName">Device name</label>
+          <span class="value">
+            <input id="deviceName" type="text" placeholder="relay-desktop" spellcheck="false" />
+          </span>
+        </div>
+        <div class="row form">
+          <label class="label" for="port" data-i18n="field.port">Port</label>
+          <span class="value">
+            <input id="port" type="number" min="1" max="65535" placeholder="11333" />
+          </span>
+        </div>
+        <div class="inline-settings">
+          <label for="locale"
+            ><span data-i18n="field.locale">Language</span>
+            <select id="locale">
+              <option value="auto" data-i18n="option.auto">Follow system</option>
+              <option value="en">English</option>
+              <option value="zh">中文</option>
+            </select>
+          </label>
+          <label for="theme"
+            ><span data-i18n="field.theme">Theme</span>
+            <select id="theme">
+              <option value="system" data-i18n="option.themeSystem">Follow system</option>
+              <option value="light" data-i18n="option.themeLight">Light</option>
+              <option value="dark" data-i18n="option.themeDark">Dark</option>
+            </select>
+          </label>
+          <label class="check">
+            <input id="autostart" type="checkbox" />
+            <span data-i18n="field.autostart">Start on login</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="card-body" id="paneYaml" hidden>
+        <div class="pane-head"><span class="tip" tabindex="0" data-i18n-tip="hint.yaml">?</span></div>
+        <textarea id="yamlText" spellcheck="false"></textarea>
+      </div>
+
+      <div class="card-foot">
+        <button id="saveBtn" data-i18n="btn.save">Save</button>
+        <span id="msg"></span>
+      </div>
+    </section>
+
+    <section class="card log">
+      <div class="card-head">
+        <h2 data-i18n="h2.log">Relay log</h2>
+        <div class="row-tools">
+          <span class="version" id="version">—</span>
+          <button id="openLogBtn" class="secondary" data-i18n="btn.openLog">Open log</button>
+        </div>
+      </div>
+      <pre id="log"></pre>
+    </section>
+
+    <div class="overlay" id="confirmOverlay" hidden>
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+        <h3 id="confirmTitle"></h3>
+        <p id="confirmBody"></p>
+        <div class="dialog-actions">
+          <button id="confirmCancel" class="secondary"></button>
+          <button id="confirmOk"></button>
+        </div>
+      </div>
+    </div>
+
+    <script src="i18n.js"></script>
+    <script src="yaml-config.js"></script>
+    <script src="settings.js"></script>
+  </body>
+</html>

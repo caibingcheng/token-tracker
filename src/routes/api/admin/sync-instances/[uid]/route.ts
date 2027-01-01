@@ -4,6 +4,11 @@ import { withAuth } from "@/lib/auth/guard";
 import { withSkipCache } from "@/lib/db/cache";
 import { db, initDatabase, syncInstancesTable, tokenRecords } from "@/lib/db";
 import { INSTANCE_UID_RE } from "@/lib/ingest/validate";
+import {
+  getArchiveCutoffDay,
+  markArchiveDayDirty,
+  runArchivePass,
+} from "@/lib/stats/archive";
 import { recordAuditLog, extractClientInfo } from "@/lib/admin/audit";
 
 // 删除水位：同 uid 新实例可干净 TOFU（删除行后绑定关系由 ingest token 保留，
@@ -40,26 +45,54 @@ export const DELETE = withAuth(
       const instanceName = existing[0].instanceName ?? null;
 
       let deletedRecords = 0;
-      if (deleteRecords) {
-        // uid 等值 + 哨兵双保险；LIKE 前缀条件仅作为 uid NULL 旧行的兼容兜底（OR 关系）
-        const del = await db
-          .delete(tokenRecords)
-          .where(
-            or(
-              and(
-                eq(tokenRecords.remoteInstanceUid, uid),
-                eq(tokenRecords.virtualKeyId, -1)
-              ),
-              instanceName
-                ? and(
-                    sql`${tokenRecords.provider} LIKE ${`remote/${instanceName}/%`}`,
-                    eq(tokenRecords.virtualKeyId, -1),
-                    sql`${tokenRecords.remoteInstanceUid} IS NULL`
-                  )
-                : undefined
+      // 删除前先记下受影响的天：删行不会产生新 id，归档的 id 水位发现不了，
+      // 归档区（token_daily_total）会永久保留已删数据。先把 cutoff 之前的那些天标脏，
+      // 删除后立即重建（重建是「按剩余 raw 整天替换」，删掉的行自然消失）。
+      const deleteCondition = or(
+        and(
+          eq(tokenRecords.remoteInstanceUid, uid),
+          eq(tokenRecords.virtualKeyId, -1)
+        ),
+        instanceName
+          ? and(
+              sql`${tokenRecords.provider} LIKE ${`remote/${instanceName}/%`}`,
+              eq(tokenRecords.virtualKeyId, -1),
+              sql`${tokenRecords.remoteInstanceUid} IS NULL`
             )
-          );
+          : undefined
+      );
+      if (deleteRecords) {
+        const cutoffDay = await getArchiveCutoffDay();
+        const affectedDays = cutoffDay
+          ? ((await db
+              .selectDistinct({
+                day: sql<string>`substr(${tokenRecords.createdAt}, 1, 10)`,
+              })
+              .from(tokenRecords)
+              .where(
+                and(
+                  deleteCondition,
+                  sql`substr(${tokenRecords.createdAt}, 1, 10) < ${cutoffDay}`
+                )
+              )) as Array<{ day: string }>)
+          : [];
+
+        // uid 等值 + 哨兵双保险；LIKE 前缀条件仅作为 uid NULL 旧行的兼容兜底（OR 关系）
+        const del = await db.delete(tokenRecords).where(deleteCondition);
         deletedRecords = Number(del?.changes ?? 0);
+
+        for (const { day } of affectedDays) {
+          await markArchiveDayDirty(day, `sync instance ${uid} records deleted`);
+        }
+        // 删行会让筛选项里的某些值彻底消失 —— 无法逐值判断，全清
+        if (deletedRecords > 0) {
+          const { invalidateFilterOptionCaches } = await import("@/lib/filter-options");
+          invalidateFilterOptionCaches();
+        }
+        if (affectedDays.length > 0) {
+          // 当天就重建，不等下一轮调度（最多 6h 的旧数字对用户来说就是“删了没生效”）
+          await runArchivePass();
+        }
       }
 
       await db

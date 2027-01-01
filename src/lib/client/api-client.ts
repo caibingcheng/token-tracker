@@ -105,12 +105,13 @@ export async function apiSetup(): Promise<{
 }
 
 export async function apiSetupSubmit(
-  apiKey: string
+  apiKey: string,
+  setupToken: string
 ): Promise<{ ok: boolean; error?: string }> {
   const res = await fetch("/api/auth/setup", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ apiKey }),
+    body: JSON.stringify({ apiKey, setupToken }),
   });
   const json = await res.json();
   if (res.ok && json.success) {

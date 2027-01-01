@@ -12,8 +12,8 @@ import {
   expandNamedRouteTargets,
 } from "./model-router";
 import type { UpstreamRoute, ModelCandidate } from "./model-router";
-import { buildAuthHeaders, isEdgeBlockStatus } from "./upstream-client";
-import { joinUrlPath, sanitizePathSegments } from "./url-utils";
+import { isEdgeBlockStatus } from "./upstream-client";
+import { joinUrlPath, sanitizePathSegments, stripRawPassthroughPrefix } from "./url-utils";
 import { buildSessionId, computeSessionId, extractSessionInputFromBytes } from "./session";
 import type { SessionBinding } from "./session";
 import {
@@ -24,6 +24,7 @@ import {
 import { StreamUsageExtractor } from "./parsers/stream-usage";
 import type { ParsedUsage } from "./parsers/types";
 import { estimateInputTokens, estimateInputTokensFromSpans, estimateOutputTokens } from "./estimate";
+import { classifyEndpointKind } from "./endpoint-kind";
 import { checkQuota, hasQuotaLimits } from "./quota";
 import type { QuotaUsage } from "./quota";
 import { reserveInflight, getInflight } from "./quota-inflight";
@@ -38,14 +39,51 @@ import {
 import type { ScanResult } from "./json-scan";
 import { getOutboundDispatcher } from "./proxy-dispatcher";
 import { outboundFetch } from "./outbound-fetch";
-import { applyHeaderTransforms } from "./header-transforms";
-import type { HeaderTransform, HeaderTransformContext } from "./header-transforms";
 import { parseClassifierModels } from "./classifier/types";
 import type { ClassifierKind, ClassifierModelEntry, ClassifierUsage } from "./classifier/types";
+import { getRateLimitKey } from "@/lib/net/client-ip";
 
 export const MAX_RETRY = 2; // 每个 key 内最多尝试次数
 const NON_STREAMING_TIMEOUT_MS = 60_000;
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 流式空闲超时默认 30min（面板可调）
+
+// vk 认证失败限流：无效/吊销 vk 会触发 resolveVirtualKey 的全表解密，不限流时可被
+// 匿名请求放大成 CPU DoS。只对失败计数（合法流量不受影响），按限流 IP 桶
+// （与 auth 端点同口径，见 lib/net/client-ip.ts）。
+const AUTH_FAILURE_WINDOW_MS = 60_000;
+const AUTH_FAILURE_MAX = 60;
+const authFailureBuckets = new Map<string, number[]>();
+let authFailureSweep = 0;
+
+function isAuthFailureLimited(key: string, now: number = Date.now()): boolean {
+  authFailureSweep++;
+  if (authFailureSweep % 64 === 0) {
+    authFailureBuckets.forEach((ts, k) => {
+      if (ts.length === 0 || now - ts[ts.length - 1]! >= AUTH_FAILURE_WINDOW_MS) {
+        authFailureBuckets.delete(k);
+      }
+    });
+  }
+  // 热路径短路：无桶直接放行（不分配、不写回空数组）
+  const bucket = authFailureBuckets.get(key);
+  if (!bucket || bucket.length === 0) return false;
+  const ts = bucket.filter((t) => now - t < AUTH_FAILURE_WINDOW_MS);
+  if (ts.length === 0) return false;
+  if (ts.length !== bucket.length) authFailureBuckets.set(key, ts);
+  return ts.length >= AUTH_FAILURE_MAX;
+}
+
+function noteAuthFailure(key: string, now: number = Date.now()): void {
+  const ts = (authFailureBuckets.get(key) ?? []).filter((t) => now - t < AUTH_FAILURE_WINDOW_MS);
+  ts.push(now);
+  authFailureBuckets.set(key, ts);
+}
+
+// 仅供测试：清空认证失败计数
+export function resetAuthFailureLimiter(): void {
+  authFailureBuckets.clear();
+  authFailureSweep = 0;
+}
 
 // 请求体上限：默认 32MB（覆盖多图 base64 场景，base64 膨胀 33%），env GATEWAY_MAX_BODY_MB 可调
 const DEFAULT_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
@@ -55,7 +93,18 @@ const MAX_NON_STREAMING_RESPONSE_BYTES = 50 * 1024 * 1024;
 // 不物化消息树——大图 base64 请求的 V8 堆峰值（~42MB/路）与 128MB 堆顶 OOM 风险由此消除
 const FULL_PARSE_LIMIT_BYTES = 1024 * 1024;
 // scan 路径物化的顶层键：路由 model、流式标志与 stream_options 注入、会话指纹、估算容器
-const SCANNED_BODY_KEYS = ["model", "stream", "stream_options", "messages", "input", "contents"];
+const SCANNED_BODY_KEYS = [
+  "model",
+  "stream",
+  "stream_options",
+  "messages",
+  "input",
+  "contents",
+  "query",
+  "documents",
+  "content",
+  "requests",
+];
 
 function readScannedStreamFlag(bytes: Uint8Array, scan: ScanResult): unknown {
   const span = scan.fields.get("stream");
@@ -150,6 +199,8 @@ export interface RecordUsageMeta {
   userAgent?: string | null;
   sessionId?: string | null; // 客户端原生 session ID 优先，否则为网关指纹；无法识别会话时 NULL
   requestModel?: string | null; // 客户端原始请求名（虚拟名路由场景可追溯）
+  // 'embeddings' | 'rerank' | null：usage 结构上不含 output 的端点（按 path 派生，展示层据此隐藏 Output）
+  endpointKind?: string | null;
 }
 
 // 命名路由配置（named_routes 表行）：自带目标池与可选分类器，命中后目标池整体构成 failover 链
@@ -202,7 +253,7 @@ export interface ProxyDeps {
   onComplete?: (meta: { virtualKeyId: number }) => Promise<void>;
   // responses create 成功后的 response id 归属记录（可选；缺省则不记录，子路径不校验）
   onResponseCreated?: (responseId: string, virtualKeyId: number) => Promise<void>;
-  // response id 归属查询（可选；返回 null = 无映射 → 放行）
+  // response id 归属查询（可选；返回 null = 无映射；dep 缺失与 null 同口径 → 403 fail-closed）
   lookupResponseOwner?: (responseId: string) => Promise<number | null>;
   // 流式空闲超时（毫秒，可选；缺省 DEFAULT_STREAM_IDLE_TIMEOUT_MS）
   resolveStreamIdleTimeoutMs?: () => Promise<number>;
@@ -229,104 +280,15 @@ export interface ProxyDeps {
   log?: (message: string) => void;
 }
 
-// 从请求头中提取客户端原生会话 ID；请求内只调用一次，供 Records 与路由粘性共用。
-// 保留原有 generic header，并覆盖 Claude Code / Codex / OpenCode / session affinity 常见形式。
-const SESSION_ID_HEADERS = [
-  "x-claude-code-session-id",
-  "x-opencode-session",
-  "session-id",
-  "x-session-id",
-  "session_id",
-  "x-session-affinity",
-  "x-conversation-id",
-] as const;
-export const MAX_SESSION_ID_LENGTH = 256;
+// 客户端凭证 / 原生会话 header 的提取：实现已搬到 proxy-headers.ts（relay 也要用，
+// 但 relay 不得 import proxy.ts）；这里保留同名导出，调用方与历史测试不受影响。
+import { extractSessionId, extractVirtualKeyToken } from "./proxy-headers";
+export { MAX_SESSION_ID_LENGTH, extractSessionId, extractVirtualKeyToken } from "./proxy-headers";
 
-export function extractSessionId(headers: Headers): string | null {
-  for (const name of SESSION_ID_HEADERS) {
-    const raw = headers.get(name);
-    if (raw === null) continue;
-    const trimmed = raw.trim();
-    if (trimmed === "") continue;
-    return trimmed.slice(0, MAX_SESSION_ID_LENGTH);
-  }
-  return null;
-}
-
-// 从请求头中提取虚拟 key token。
-// 只认三个 header：Authorization: Bearer / x-api-key / x-goog-api-key。
-// **不再支持 `?key=` query 认证**：query string 会进访问日志、反代日志、Referer、浏览器历史，
-// 虚拟 key 泄露面太大（Gemini 风格客户端请改用 x-goog-api-key header）。
-export function extractVirtualKeyToken(headers: Headers): string | null {
-  const authorization = headers.get("authorization");
-  if (authorization && authorization.startsWith("Bearer ")) {
-    const token = authorization.slice("Bearer ".length).trim();
-    if (token) return token;
-  }
-  const apiKey = headers.get("x-api-key");
-  if (apiKey) return apiKey;
-  const googKey = headers.get("x-goog-api-key");
-  if (googKey) return googKey;
-  return null;
-}
-
-// 构造发往上游的请求头：剔除客户端认证/传输头，按协议注入真实 key，
-// 最后一棒应用 upstream header transforms（fill/override 自定义出站 header）
-export function buildUpstreamHeaders(
-  clientHeaders: Headers,
-  protocol: Protocol,
-  apiKey: string,
-  transforms?: HeaderTransform[],
-  transformContext?: HeaderTransformContext
-): Headers {
-  const headers = new Headers();
-  const SKIP = new Set([
-    "host",
-    "authorization",
-    "content-length",
-    "connection",
-    "keep-alive",
-    "transfer-encoding",
-    "proxy-authorization",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "upgrade",
-    // curl 对 >1KB body 默认发 Expect: 100-continue；请求体已在网关整包缓冲，
-    // 100-continue 协商不透传——npm undici 不支持 expect 头，转发即 UND_ERR_NOT_SUPPORTED 拒连（502）
-    "expect",
-    "x-api-key",
-    "x-goog-api-key",
-    "accept-encoding", // 强制 identity，保证响应体可解析 usage
-    // 客户端可控的源信息/会话头一律不透明传给上游（防伪造 IP 溯源、会话窃取）
-    "x-forwarded-for",
-    "x-forwarded-proto",
-    "x-forwarded-host",
-    "x-forwarded-port",
-    "x-real-ip",
-    "forwarded",
-    "via",
-    "cookie",
-    "cf-connecting-ip",
-    "true-client-ip",
-    "x-client-ip",
-    // 服务端写入的 socket 对端地址（内部用途，不得透给上游，也不得让客户端值冒充）
-    "x-internal-remote-addr",
-  ]);
-  clientHeaders.forEach((value, key) => {
-    const lower = key.toLowerCase();
-    if (SKIP.has(lower)) return;
-    headers.set(key, value);
-  });
-  headers.set("accept-encoding", "identity");
-  for (const [key, value] of Object.entries(buildAuthHeaders(protocol, apiKey))) {
-    headers.set(key, value);
-  }
-  if (transforms && transforms.length > 0 && transformContext) {
-    applyHeaderTransforms(headers, transforms, transformContext);
-  }
-  return headers;
-}
+// 构造发往上游的请求头：实现已搬到 upstream-headers.ts（relay 也要用，
+// 但 relay 不得 import proxy.ts）；保留同名导出，调用方与历史测试不受影响。
+import { buildUpstreamHeaders } from "./upstream-headers";
+export { buildUpstreamHeaders } from "./upstream-headers";
 
 export function isStreamingResponse(headers: Headers): boolean {
   const contentType = headers.get("content-type")?.toLowerCase() ?? "";
@@ -370,20 +332,9 @@ export const PROXY_RESPONSE_HEADERS: Record<string, string> = {
   "x-accel-buffering": "no",
 };
 
-// /raw 裸透传入口前缀：客户端打 /raw/<upstream base URL 之后的部分>，网关剥掉前缀后原样拼到 base URL（上游永远看不到 /raw），
-// 用于 /v1、/v1beta 之外的上游端点（如 OpenRouter 的 /alpha/*，base = https://openrouter.ai/api）。
-const RAW_PASSTHROUGH_PREFIX = "/raw";
-
-// 剥离 /raw 前缀：非 /raw 路径原样返回；内层路径再过一次净化（防 .. 逃逸），
-// 空内层路径（/raw、/raw/）或逃逸路径返回 null（调用方 400）。
-export function stripRawPassthroughPrefix(path: string): string | null {
-  if (path !== RAW_PASSTHROUGH_PREFIX && !path.startsWith(`${RAW_PASSTHROUGH_PREFIX}/`)) {
-    return path;
-  }
-  const inner = sanitizePathSegments(path.slice(RAW_PASSTHROUGH_PREFIX.length));
-  if (inner === null || inner === "/") return null;
-  return inner;
-}
+// /raw 裸透传入口前缀的剥离在 url-utils（relay 也用它做协议检测，单一实现防漂移）；
+// 这里保留原有导出名，proxy / plan route 的 import 不变。
+export { stripRawPassthroughPrefix };
 
 // 配额 in-flight 预留的异常安全网。
 // 预留（reserveInflight）到请求结束（onComplete）之间还有不少 await：
@@ -438,13 +389,21 @@ async function handleProxyRequestInner(
   if (path === null) {
     return proxyError(400, "Invalid request path", "invalid_request_error");
   }
+  // 端点类型（embeddings / rerank）：usage 里结构上没有 output，写库供展示层决定是否展示
+  const endpointKind = classifyEndpointKind(path);
   const token = extractVirtualKeyToken(request.headers);
 
   const rawUA = request.headers.get("user-agent");
   const userAgent = rawUA && rawUA.trim() !== "" ? rawUA.slice(0, 512) : null;
   const clientSessionId = extractSessionId(request.headers);
 
+  // 失败限流在解密之前（避免匿名请求用全表解密放大 CPU）；只记失败，合法流量不计入
+  const authFailureKey = `vk-auth:${getRateLimitKey(request)}`;
+  if (isAuthFailureLimited(authFailureKey)) {
+    return proxyError(429, "Too many failed authentication attempts", "rate_limited");
+  }
   if (!token) {
+    noteAuthFailure(authFailureKey);
     return proxyError(401, "Missing virtual key", "authentication_error");
   }
 
@@ -458,6 +417,7 @@ async function handleProxyRequestInner(
     throw err;
   }
   if (!virtualKey || !virtualKey.enabled) {
+    noteAuthFailure(authFailureKey);
     return proxyError(401, "Invalid or revoked virtual key", "authentication_error");
   }
 
@@ -1252,6 +1212,7 @@ async function handleProxyRequestInner(
         userAgent,
         sessionId: recordSessionId,
         requestModel: model,
+        endpointKind,
       };
       return passthroughResponse(fallbackBusinessResponse, {
         meta,
@@ -1334,6 +1295,7 @@ async function handleProxyRequestInner(
     userAgent,
     sessionId: recordSessionId,
     requestModel: model,
+    endpointKind,
   };
 
       return passthroughResponse(lastResponse, {
@@ -1389,19 +1351,23 @@ async function handleSubresourcePassthroughInner(
   // let：配额 in-flight 预留要包一层 onComplete（释放钩子），见下方配额检查
   let deps = opts.deps;
 
-  // 归属校验：response id → 创建它的 vk。映射存在且不一致 → 403（防跨 vk
-  // retrieve/取消别人的 response）。映射不存在（升级前的存量 id / 上游侧创建 /
-  // 流式未捕获到 id）→ 放行：刻意的过渡期 fail-open，否则升级后旧 id 全部不可用。
+  // 归属校验：response id → 创建它的 vk。映射必须存在且一致才放行（fail-closed）：
+  // 无映射 = 未知来源 id（存量 / 上游侧创建 / 流式未捕获）同样 403 —— 过渡期 fail-open
+  // 会让任一 vk 读到别人的 response。归属查询 dep 缺失同样按无映射 403（不静默跳过校验）。
   // id 取 /v1/responses/ 之后的第一段（子路径 input_items/output_items 同口径）
   const responseId = path.slice("/v1/responses/".length).split("/")[0] ?? "";
-  if (responseId && deps.lookupResponseOwner) {
-    const owner = await deps.lookupResponseOwner(responseId);
-    if (owner !== null && owner !== virtualKey.id) {
+  if (responseId) {
+    const owner = deps.lookupResponseOwner ? await deps.lookupResponseOwner(responseId) : null;
+    if (owner === null) {
+      // 无映射：未知 id / 绑定已过 30 天 TTL 被剪 / 流式 id 未捕获 —— 文案与「属于他人」区分
       return proxyError(
         403,
-        "Response belongs to another virtual key",
+        "Response binding not found (unknown or expired response id)",
         "forbidden"
       );
+    }
+    if (owner !== virtualKey.id) {
+      return proxyError(403, "Response belongs to another virtual key", "forbidden");
     }
   }
 
@@ -1970,13 +1936,15 @@ function dedupeByUpstreamId(candidates: ModelCandidate[]): UpstreamRoute[] {
 }
 
 // `?key=` 已不再作为认证方式；转发前仍剔除以防客户端把 key 混在 query 里透给上游
-function stripQueryKey(url: URL): string {
+// （plan.ts 复用：relay 的 lease URL 必须与直连同一口径）
+export function stripQueryKey(url: URL): string {
   url.searchParams.delete("key");
   const qs = url.searchParams.toString();
   return qs ? `?${qs}` : "";
 }
 
-function collectEnabledModels(upstreams: UpstreamRoute[], manualNames: string[] = []): string[] {
+// （plan.ts 复用：models 模式的快照必须与直连逐字同口径）
+export function collectEnabledModels(upstreams: UpstreamRoute[], manualNames: string[] = []): string[] {
   const result = new Set<string>(manualNames);
   for (const upstream of upstreams) {
     if (upstream.enabled === false) continue;

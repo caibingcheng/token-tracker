@@ -176,7 +176,7 @@ export const POST = withAuth(async (request: NextRequest) => {
           await db.select().from(upstreamsTable).where(eq(upstreamsTable.id, upstreamId as number))
         )[0];
         if (!upstream) {
-          return NextResponse.json({ success: false, error: "Upstream not found" }, { status: 400 });
+          return NextResponse.json({ success: false, error: "Provider not found" }, { status: 400 });
         }
         // 有意不解耦校验：target upstream 的 family 与 route protocol 不要求相等——
         // 管理员可为 openai 路由选 anthropic family 的上游（如同时接受多种风格的 relay），

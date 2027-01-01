@@ -1,0 +1,57 @@
+{
+  "name": "token-tracker-relay-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Token Tracker relay desktop tray app (Electron shell around build/relay.js)",
+  "homepage": "https://github.com/caibingcheng/token-tracker",
+  "author": {
+    "name": "caibingcheng",
+    "email": "jack_cbc@163.com"
+  },
+  "main": "src/main.js",
+  "scripts": {
+    "start": "npm run relay:bundle && electron .",
+    "relay:bundle": "cd .. && node scripts/build-server.mjs --relay-only",
+    "dist": "npm run relay:bundle && electron-builder --win nsis --linux deb",
+    "dist:win": "npm run relay:bundle && electron-builder --win nsis",
+    "dist:linux": "npm run relay:bundle && electron-builder --linux deb",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.tokentracker.relay",
+    "productName": "Token Tracker Relay",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../build/relay.js",
+        "to": "relay.js"
+      },
+      {
+        "from": "assets/icon.png",
+        "to": "icon.png"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "TokenTrackerRelay-Setup-${version}.${ext}"
+    },
+    "linux": {
+      "target": [
+        "deb"
+      ],
+      "category": "Network",
+      "icon": "assets/icon.png",
+      "artifactName": "token-tracker-relay_${version}_${arch}.${ext}"
+    }
+  }
+}

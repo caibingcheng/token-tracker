@@ -2,6 +2,8 @@ import { lookup as dnsLookup } from "node:dns";
 import type { LookupAddress, LookupOptions } from "node:dns";
 import {
   isBlockedOutboundIp,
+  isLocalCenterHost,
+  isLocalHostForm,
   isLoopbackIp,
   privateUpstreamsAllowed,
 } from "./url-guard";
@@ -43,6 +45,12 @@ export interface GuardedLookupOptions {
    * 若这里不放行，会变成「配置允许、实际不可用」。私网（10/8、192.168/16、ULA…）仍拦。
    */
   allowLoopback?: boolean;
+  /**
+   * 放行中心自己解析出来的内网地址 —— 仅供 sync（relay→中心）：
+   * 条件是 CENTER_URL 本身是本地/内网形态，且解析结果也落在同一档（环回/RFC1918/CGNAT/ULA）。
+   * 链路本地/元数据（169.254.169.254 等）永远不放行。
+   */
+  allowCenterHost?: boolean;
 }
 
 // 包装原始 lookup：解析结果逐个分类后才交给 socket。
@@ -52,6 +60,7 @@ export function createGuardedLookup(
   options: GuardedLookupOptions = {}
 ): NodeLookupFn {
   const allowLoopback = options.allowLoopback === true;
+  const allowCenterHost = options.allowCenterHost === true;
   return (hostname, lookupOptions, callback) => {
     baseLookup(hostname, lookupOptions, (err, address, family) => {
       if (err) {
@@ -79,6 +88,8 @@ export function createGuardedLookup(
         if (!isBlockedOutboundIp(entry.address)) continue;
         // sync 的 loopback 例外：只放行环回，其他私网/元数据地址照旧拦
         if (allowLoopback && isLoopbackIp(entry.address)) continue;
+        // 中心例外：解析目标是 CENTER_URL（且它本身是本地/内网形态），地址也在内网档位内
+        if (allowCenterHost && isLocalCenterHost(hostname) && isLocalHostForm(entry.address)) continue;
         callback(blocked(), "");
         return;
       }

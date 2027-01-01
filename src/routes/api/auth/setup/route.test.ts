@@ -50,9 +50,20 @@ afterEach(async () => {
   await deleteAdminApiKey();
 });
 
+// beforeEach 里 vi.resetModules() 会重建 setup 模块（新 token），所以 token 必须从
+// post() 里同一次模块图里取，不能用静态 import 的旧实例
+let currentSetupToken = "";
+
 async function post(): Promise<(request: NextRequest) => Promise<Response>> {
   const mod = await import("./route");
+  const setupMod = await import("@/lib/auth/setup");
+  currentSetupToken = setupMod.getSetupToken();
   return mod.POST as unknown as (request: NextRequest) => Promise<Response>;
+}
+
+// 未初始化实例的 setup POST 必须带一次性 bootstrap token（启动日志打印）
+function setupBody(apiKey: string, extra: Record<string, unknown> = {}) {
+  return JSON.stringify({ apiKey, setupToken: currentSetupToken, ...extra });
 }
 
 function jsonRequest(body: string | null, headers: Record<string, string> = {}): NextRequest {
@@ -86,7 +97,7 @@ function streamRequest(totalBytes: number): NextRequest {
 describe("POST /api/auth/setup - 弱 key 仅提示", () => {
   it("弱 key → 200，写库并签发会话", async () => {
     const POST = await post();
-    const res = await POST(jsonRequest(JSON.stringify({ apiKey: WEAK })));
+    const res = await POST(jsonRequest(setupBody(WEAK)));
     expect(res.status).toBe(200);
     const body = (await res.json()) as { token?: string };
     expect(body.token).toBeTruthy();
@@ -96,8 +107,20 @@ describe("POST /api/auth/setup - 弱 key 仅提示", () => {
   it("弱 env key 已配置时向导仍关闭（403），且不发 token", async () => {
     process.env.ADMIN_API_KEY = WEAK;
     const POST = await post();
-    const res = await POST(jsonRequest(JSON.stringify({ apiKey: STRONG })));
+    const res = await POST(jsonRequest(setupBody(STRONG)));
     expect(res.status).toBe(403);
+    expect(await getAdminApiKey()).toBeNull();
+  });
+
+  it("缺 / 错 setup token → 403，不写 key", async () => {
+    const POST = await post();
+    const missing = await POST(jsonRequest(JSON.stringify({ apiKey: STRONG })));
+    expect(missing.status).toBe(403);
+    expect((await missing.json()).error).toBe("Invalid setup token");
+    const wrong = await POST(
+      jsonRequest(JSON.stringify({ apiKey: STRONG, setupToken: "st-0000000000" }))
+    );
+    expect(wrong.status).toBe(403);
     expect(await getAdminApiKey()).toBeNull();
   });
 });
@@ -122,7 +145,7 @@ describe("POST /api/auth/setup - body 上限与限流顺序", () => {
     for (let i = 0; i < 7; i++) {
       expect((await POST(jsonRequest(JSON.stringify({})))).status).toBe(400);
     }
-    const limited = await POST(jsonRequest(JSON.stringify({ apiKey: STRONG })));
+    const limited = await POST(jsonRequest(setupBody(STRONG)));
     expect(limited.status).toBe(429);
     expect(await getAdminApiKey()).toBeNull();
   });

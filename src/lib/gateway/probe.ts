@@ -155,7 +155,7 @@ async function probeOnce(
     return {
       ok: false,
       status: 0,
-      error: "Probe URL escaped the upstream base URL",
+      error: "Probe URL escaped the provider base URL",
       style: apiStyle,
     };
   }

@@ -62,7 +62,6 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
   const { setSidebarActions } = useSidebarActions();
   const [stats, setStats] = useState<Stats | null>(null);
   const [topModels, setTopModels] = useState<ModelStat[]>([]);
-  const [totalTopModels, setTotalTopModels] = useState<ModelStat[]>([]);
   const [todayTopModels, setTodayTopModels] = useState<ModelStat[]>([]);
   const [dailyTopModels, setDailyTopModels] = useState<Record<string, ModelStat[]>>({});
   const [topProviders, setTopProviders] = useState<ProviderStat[]>([]);
@@ -97,6 +96,15 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
   const [agents, setAgents] = useState<Array<{ id: string; name: string }>>([]);
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
   const selectedAgentsRef = useRef<string[]>([]);
+
+  const [devices, setDevices] = useState<Array<{ id: string; name: string }>>([]);
+  const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
+  const selectedDevicesRef = useRef<string[]>([]);
+
+  // Key 维度 = 记录里的 vk 名（token_records.agent）
+  const [keys, setKeys] = useState<Array<{ id: string; name: string }>>([]);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const selectedKeysRef = useRef<string[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -176,6 +184,14 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
     selectedAgentsRef.current = selectedAgents;
   }, [selectedAgents]);
 
+  useEffect(() => {
+    selectedDevicesRef.current = selectedDevices;
+  }, [selectedDevices]);
+
+  useEffect(() => {
+    selectedKeysRef.current = selectedKeys;
+  }, [selectedKeys]);
+
   const fetchProviders = useCallback(async () => {
     try {
       const res = await apiFetch("/api/providers");
@@ -212,12 +228,38 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
     }
   }, []);
 
+  const fetchDevices = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/devices");
+      const json = await res.json();
+      if (json.success && Array.isArray(json.data)) {
+        setDevices(json.data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch devices:", err);
+    }
+  }, []);
+
+  const fetchKeys = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/keys");
+      const json = await res.json();
+      if (json.success && Array.isArray(json.data)) {
+        setKeys(json.data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch keys:", err);
+    }
+  }, []);
+
   useEffect(() => {
     if (isMobile) return;
     fetchProviders();
     fetchModels();
     fetchAgents();
-  }, [fetchProviders, fetchModels, fetchAgents, isMobile]);
+    fetchDevices();
+    fetchKeys();
+  }, [fetchProviders, fetchModels, fetchAgents, fetchDevices, fetchKeys, isMobile]);
 
   const buildDashboardUrl = useCallback(() => {
     const url = new URL("/api/dashboard", window.location.origin);
@@ -239,6 +281,16 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
     if (selectedAgentsRef.current.length > 0) {
       for (const value of selectedAgentsRef.current) {
         url.searchParams.append("agent", value);
+      }
+    }
+    if (selectedDevicesRef.current.length > 0) {
+      for (const value of selectedDevicesRef.current) {
+        url.searchParams.append("device", value);
+      }
+    }
+    if (selectedKeysRef.current.length > 0) {
+      for (const value of selectedKeysRef.current) {
+        url.searchParams.append("vk", value);
       }
     }
     return url.toString();
@@ -275,7 +327,7 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
           return;
         }
 
-        const { total, totalDays, totalTopModels, today, yesterday, daily, models, todayModels, dailyModels, topProviders, dailyProviders, topAgents, dailyAgents, heatmap, hourly, latency, timezoneOffsetMinutes: responseTimezoneOffsetMinutes } = json.data;
+        const { total, totalDays, today, yesterday, daily, models, todayModels, dailyModels, topProviders, dailyProviders, topAgents, dailyAgents, heatmap, hourly, latency, timezoneOffsetMinutes: responseTimezoneOffsetMinutes } = json.data;
 
         setTotalDays(Number(totalDays) || 0);
 
@@ -341,26 +393,6 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
 
         setTopModels(
           models?.map((m: ModelStat) => ({
-            group: m.group,
-            canonicalId: m.canonicalId || m.group,
-            displayName: m.displayName || m.group,
-            totalInput: Number(m.totalInput || 0),
-            totalOutput: Number(m.totalOutput || 0),
-            totalInputCached: Number(m.totalInputCached || 0),
-            totalInputUncached: Number(m.totalInputUncached || 0),
-            totalCacheWrite: Number(m.totalCacheWrite || 0),
-            count: Number(m.count || 0),
-            totalCost: Number(m.totalCost || 0),
-            costPerMillionTokens: Number(m.costPerMillionTokens || 0),
-            costPerMillionInput: Number(m.costPerMillionInput || 0),
-            costPerMillionCacheRead: Number(m.costPerMillionCacheRead || 0),
-            costPerMillionCacheWrite: Number(m.costPerMillionCacheWrite || 0),
-            costPerMillionOutput: Number(m.costPerMillionOutput || 0),
-          })) ?? []
-        );
-
-        setTotalTopModels(
-          totalTopModels?.slice(0, 5).map((m: ModelStat) => ({
             group: m.group,
             canonicalId: m.canonicalId || m.group,
             displayName: m.displayName || m.group,
@@ -492,10 +524,16 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
         onReady?.(performance.now());
         return;
       }
-      await Promise.allSettled([fetchProviders(), fetchModels(), fetchAgents()]);
+      await Promise.allSettled([
+        fetchProviders(),
+        fetchModels(),
+        fetchAgents(),
+        fetchDevices(),
+        fetchKeys(),
+      ]);
       onReady?.(performance.now());
     },
-    [fetchProviders, fetchModels, fetchAgents, isMobile]
+    [fetchProviders, fetchModels, fetchAgents, fetchDevices, fetchKeys, isMobile]
   );
 
   const refreshAll = useCallback(
@@ -585,6 +623,24 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
     (next: string[]) => {
       setSelectedAgents(next);
       selectedAgentsRef.current = next;
+      scheduleRefresh({ skipLoading: true });
+    },
+    [scheduleRefresh]
+  );
+
+  const handleDevicesChange = useCallback(
+    (next: string[]) => {
+      setSelectedDevices(next);
+      selectedDevicesRef.current = next;
+      scheduleRefresh({ skipLoading: true });
+    },
+    [scheduleRefresh]
+  );
+
+  const handleKeysChange = useCallback(
+    (next: string[]) => {
+      setSelectedKeys(next);
+      selectedKeysRef.current = next;
       scheduleRefresh({ skipLoading: true });
     },
     [scheduleRefresh]
@@ -691,6 +747,20 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
                 value={selectedModels}
                 onChange={handleModelsChange}
               />
+              <MultiSelect
+                label="Devices"
+                allLabel="All Devices"
+                options={devices}
+                value={selectedDevices}
+                onChange={handleDevicesChange}
+              />
+              <MultiSelect
+                label="Keys"
+                allLabel="All Keys"
+                options={keys}
+                value={selectedKeys}
+                onChange={handleKeysChange}
+              />
             </div>
             {lastActiveAt && (
               <p className="text-xs text-gray-400 mt-2">
@@ -704,7 +774,7 @@ export default function Dashboard({ priceUpdateTime }: DashboardProps) {
         </section>
 
         <section id="stats-section" className="scroll-mt-28">
-          <StatsCards stats={stats} totalDays={totalDays} loading={loading} error={error} topModels={totalTopModels} />
+          <StatsCards stats={stats} totalDays={totalDays} loading={loading} error={error} showCost={false} showTopModels={false} />
         </section>
 
         <section id="today-section" className="scroll-mt-28">

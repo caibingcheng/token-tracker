@@ -285,7 +285,7 @@ export default function NamedRoutesPanel({ onChanged }: { onChanged?: () => void
           Delete named route{" "}
           <code className="rounded bg-gray-100 px-1 py-0.5 text-xs">{row.name}</code> (
           {row.protocol}) and all of its targets? Requests using this route name will fall back to
-          the auto-routed upstreams (or fail if none match).
+          the auto-routed providers (or fail if none match).
         </p>
       ),
     });
@@ -541,7 +541,7 @@ export default function NamedRoutesPanel({ onChanged }: { onChanged?: () => void
           {!isRuleClassifier && (
             <p className="mt-1 text-[11px] text-gray-400">
               Requires a decision model (e.g. typesafe/jev-*): the classifier sends a typed choice
-              request to the upstream&apos;s /v1/systemone endpoint.
+              request to the provider&apos;s /v1/systemone endpoint.
             </p>
           )}
         </div>

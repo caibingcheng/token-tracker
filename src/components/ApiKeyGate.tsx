@@ -36,6 +36,7 @@ export default function ApiKeyGate({ children }: { children: React.ReactNode }) 
   const [setupRequired, setSetupRequired] = useState(false);
   const [setupKey, setSetupKey] = useState("");
   const [setupConfirm, setSetupConfirm] = useState("");
+  const [setupToken, setSetupToken] = useState("");
   const [settingUp, setSettingUp] = useState(false);
   // Dashboard 注册到桌面侧栏底部的操作组节点（仅 Dashboard 页存在）
   const [sidebarActions, setSidebarActions] = useState<ReactNode>(null);
@@ -144,7 +145,7 @@ export default function ApiKeyGate({ children }: { children: React.ReactNode }) 
 
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!setupKey.trim() || settingUp) return;
+    if (!setupKey.trim() || !setupToken.trim() || settingUp) return;
     if (setupKey !== setupConfirm) {
       setError("The two keys do not match");
       return;
@@ -152,11 +153,12 @@ export default function ApiKeyGate({ children }: { children: React.ReactNode }) 
     setSettingUp(true);
     setError(null);
     try {
-      const result = await apiSetupSubmit(setupKey.trim());
+      const result = await apiSetupSubmit(setupKey.trim(), setupToken.trim());
       if (result.ok) {
         setSetupRequired(false);
         setSetupKey("");
         setSetupConfirm("");
+        setSetupToken("");
         setHasKey(true);
         return;
       }
@@ -177,17 +179,26 @@ export default function ApiKeyGate({ children }: { children: React.ReactNode }) 
           <div className="mb-6 text-center">
             <h1 className="text-xl font-bold text-gray-900">Token Tracker</h1>
             <p className="mt-1 text-sm text-gray-500">
-              First-time setup: create your admin API Key to continue
+              First-time setup: paste the setup token from the server logs, then create your
+              admin API Key
             </p>
           </div>
           <form onSubmit={handleSetup} className="space-y-4">
+            <input
+              type="text"
+              autoComplete="off"
+              value={setupToken}
+              onChange={(e) => setSetupToken(e.target.value)}
+              placeholder="Setup Token (st-… from server logs)"
+              autoFocus
+              className="w-full rounded border border-gray-300 bg-white px-3 py-2 text-base md:text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            />
             <input
               type="password"
               autoComplete="new-password"
               value={setupKey}
               onChange={(e) => setSetupKey(e.target.value)}
               placeholder="Admin API Key"
-              autoFocus
               className="w-full rounded border border-gray-300 bg-white px-3 py-2 text-base md:text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
             />
             {setupKey.trim() && (
@@ -212,7 +223,7 @@ export default function ApiKeyGate({ children }: { children: React.ReactNode }) 
             )}
             <button
               type="submit"
-              disabled={settingUp || !setupKey.trim()}
+              disabled={settingUp || !setupKey.trim() || !setupToken.trim()}
               className="w-full rounded bg-blue-600 py-2 text-sm font-medium text-white hover:bg-blue-700 active:scale-[0.98] transition-all disabled:opacity-50 min-h-[44px] md:min-h-0"
             >
               {settingUp ? "Setting up..." : "Create & Continue"}

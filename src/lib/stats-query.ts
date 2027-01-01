@@ -14,6 +14,7 @@ import {
 import { resolveProviderFilter, loadHiddenProviderGroups } from "@/lib/provider-utils";
 import { loadModelAliases } from "@/lib/auth/settings";
 import type { AgentUaFilter } from "@/lib/agent-utils";
+import type { DimensionFilter } from "@/lib/dimension-filter";
 import { toNum } from "@/lib/number-utils";
 import { loadPriceMap, computeModelCost } from "@/lib/pricing";
 
@@ -42,6 +43,10 @@ export type StatsQueryResult =
   | StatItemWithGroupAndUserAgent[]
   | StatItem[];
 
+// 聚合查询的显式上界：created_at 是 ISO 字符串，这个常数大于任何真实时间戳，
+// 唯一作用是把 `created_at >= ?` 变成区间谓词，让 SQLite 选 created_at 索引。
+const FAR_FUTURE_ISO = "9999-12-31";
+
 // Agent 多选：unknown（IS NULL）与具体 UA 集合可同时成立，合成 OR；
 // 单选时只有一条分支，行为与之前一致。
 export function buildAgentUaWhereClause(
@@ -66,7 +71,8 @@ export function buildWhereClause(
   providerFilter: string[] | null,
   modelFilter: string[] | null,
   agentUaFilter: AgentUaFilter,
-  timezoneOffsetMinutes?: number
+  timezoneOffsetMinutes?: number,
+  dimensionFilter?: DimensionFilter | null
 ) {
   const conditions = [];
 
@@ -75,10 +81,16 @@ export function buildWhereClause(
       // 直比较 UTC 日界起始时刻：可命中 idx_token_records_created_at（strftime 套列不可命中）
       const utcStart = localDateKeyToUtcStartISO(dateFilter, timezoneOffsetMinutes);
       conditions.push(sql`${tokenRecords.createdAt} >= ${utcStart}`);
+      // 显式上界（远未来常数，不会排除任何真实行）：只有下界时 SQLite 对
+      // `group by provider, model` 会选覆盖索引 idx_provider_model_created_at 做全索引扫描
+      // （45 天窗口实测 428ms，冷缓存 31s）；补上上界后改走 created_at 范围扫描，96ms。
+      // 见 docs/agents/data-conventions.md「聚合索引选择」
+      conditions.push(sql`${tokenRecords.createdAt} < ${FAR_FUTURE_ISO}`);
     } else if (dateFilter instanceof Date) {
       conditions.push(
         sql`${tokenRecords.createdAt} >= ${dateFilter.toISOString()}`
       );
+      conditions.push(sql`${tokenRecords.createdAt} < ${FAR_FUTURE_ISO}`);
     }
   }
 
@@ -101,6 +113,24 @@ export function buildWhereClause(
   const agentCondition = buildAgentUaWhereClause(agentUaFilter);
   if (agentCondition) conditions.push(agentCondition);
 
+  // device / vk（vk 名即 token_records.agent 列）
+  const deviceIds = dimensionFilter?.deviceIds;
+  if (deviceIds && deviceIds.length > 0) {
+    if (deviceIds.length === 1) {
+      conditions.push(eq(tokenRecords.deviceId, deviceIds[0]));
+    } else {
+      conditions.push(inArray(tokenRecords.deviceId, deviceIds));
+    }
+  }
+  const vkNames = dimensionFilter?.vkNames;
+  if (vkNames && vkNames.length > 0) {
+    if (vkNames.length === 1) {
+      conditions.push(eq(tokenRecords.agent, vkNames[0]));
+    } else {
+      conditions.push(inArray(tokenRecords.agent, vkNames));
+    }
+  }
+
   return conditions.length > 0 ? and(...conditions) : null;
 }
 
@@ -113,6 +143,7 @@ export async function executeStatsQuery(params: {
   model?: string;
   modelFilter?: string[] | null;
   agentUaFilter: AgentUaFilter;
+  dimensionFilter?: DimensionFilter | null;
   limit?: number | null;
   timezoneOffsetMinutes?: number;
 }): Promise<StatsQueryResult> {
@@ -127,6 +158,7 @@ export async function executeStatsQuery(params: {
     model,
     modelFilter: precomputedModelFilter,
     agentUaFilter,
+    dimensionFilter,
     limit,
     timezoneOffsetMinutes,
   } = params;
@@ -220,7 +252,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
     if (whereClause) {
       query = query.where(whereClause);
@@ -252,7 +285,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
     if (whereClause) {
       query = query.where(whereClause);
@@ -288,7 +322,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
     if (whereClause) {
       query = query.where(whereClause);
@@ -329,7 +364,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
     if (whereClause) {
       query = query.where(whereClause);
@@ -342,7 +378,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
 
     const effectiveLimit = limit === null ? null : TOP_N_RAW_MODELS;
@@ -428,7 +465,8 @@ export async function executeStatsQuery(params: {
       providerFilter,
       modelFilter,
       agentUaFilter,
-      timezoneOffsetMinutes
+      timezoneOffsetMinutes,
+      dimensionFilter
     );
     if (whereClause) {
       query = query.where(whereClause);

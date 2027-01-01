@@ -6,6 +6,7 @@ import {
   type StatItemWithGroup,
   type TotalStatItem,
 } from "@/lib/stats-query";
+import { queryGlobalTotal } from "@/lib/stats/archive";
 import { localDateKeyFromUtcDate } from "@/lib/timezone-utils";
 import { toNum } from "@/lib/number-utils";
 
@@ -93,12 +94,8 @@ async function buildSnapshot(tzOffsetMinutes: number): Promise<CliSnapshot> {
   await initDatabase();
 
   const [total, daily] = await Promise.all([
-    executeStatsQuery({
-      groupBy: "none",
-      range: "all",
-      provider: "all",
-      agentUaFilter: null,
-    }),
+    // 全时段总量：归档区 + raw 窗口双源，与 /api/dashboard 的 total 同源同口径
+    queryGlobalTotal(),
     // 与 /api/dashboard 的 today 同源：2d 窗口 + 同一个 tzOffset 日界分组
     executeStatsQuery({
       groupBy: "date",
@@ -115,7 +112,7 @@ async function buildSnapshot(tzOffsetMinutes: number): Promise<CliSnapshot> {
 
   return {
     generatedAt: new Date().toISOString(),
-    summary: usageBlock((total as TotalStatItem[])[0]),
+    summary: usageBlock(total),
     today: {
       date: todayKey,
       ...usageBlock(dailyRows.find((row) => row.group === todayKey)),
@@ -181,7 +178,20 @@ export function resetCliSnapshot(): void {
   windowBuilds = 0;
 }
 
+// 公开开关：默认关闭（默认部署不对外泄露用量数据）。需要 CLI 状态小组件的部署
+// 显式设 PUBLIC_CLI_ENABLED=1 开启（行为与历史一致）。
+function isPublicCliEnabled(): boolean {
+  const v = process.env.PUBLIC_CLI_ENABLED;
+  return v === "1" || v === "true";
+}
+
 export async function GET(request: NextRequest) {
+  if (!isPublicCliEnabled()) {
+    return json(
+      { success: false, error: "Public CLI snapshot is disabled" },
+      { status: 403 }
+    );
+  }
   // 唯一接受的参数是 tzOffset（与 /api/dashboard 同语义）；provider/agent 等过滤参数
   // 一律忽略 —— 它们会构成名单枚举 oracle，见注释与文档
   const raw = new URL(request.url).searchParams.get("tzOffset");

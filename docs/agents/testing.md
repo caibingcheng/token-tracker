@@ -6,7 +6,8 @@
 - **native 依赖**：`better-sqlite3` 必须 ≥13（N-API）。11.x/12.x 在 Node 24 的 worker/进程退出期 GC 销毁 Statement 会触发 `node::RemoveEnvironmentCleanupHook Assertion failed` 让整个测试 worker native abort（不是 JS 异常，无法 catch）
 - **DB-backed 测试的清理约定**：用 `mkdtempSync` 建临时库的测试，`afterAll` 必须 **先 `closeDb()`（`src/lib/db/index.ts`）再 `rmSync(dir, { recursive: true, force: true })`**。Windows 上句柄未关时删库文件会 `EPERM`（unlink 也删不掉），表现为「1422 tests passed 但 suite 记 failed」；Linux 上不报错，所以 CI/Docker 不显形。`closeDb` 通过 `globalThis` 的 client registry 关闭**所有**实例的连接，因为 `vi.resetModules()`（`src/server/proxy.ts` / auth:login / auth:session / auth:setup 的 `beforeEach`）会重建 `@/lib/db` 模块实例、每个实例各持一条连接，只关当前实例会留下历史句柄
 - 首次引入 vitest（`src/**/*.test.ts`，`npm test`），测试范围均为不依赖 Next.js 运行时的纯逻辑模块：
-  - `src/lib/gateway/parsers/`：三协议 usage 解析（含 `stream-usage` 增量提取：随机 chunk 边界对照批量 parser、多行 data、跨 chunk 事件、UTF-8 截断）
+  - `src/lib/gateway/endpoint-kind`：端点类型归类（`embeddings?` / `reranks?` 路径段 + Gemini `:embedContent` / `:batchEmbedContents` 标记、`/raw` 与 query 前缀、负例不误伤）
+  - `src/lib/gateway/parsers/`：三协议 usage 解析（含 rerank 的 `total_tokens` 回退与 gemini 单数 `content` / `requests[]` 估算口径）（含 `stream-usage` 增量提取：随机 chunk 边界对照批量 parser、多行 data、跨 chunk 事件、UTF-8 截断）
   - `src/lib/gateway/model-router`：精确/通配/priority 匹配、Gemini path 提取
   - `src/lib/gateway/proxy`：认证、跨 upstream 故障转移链 + session 粘性（mock fetch）、usage 写库回调、vk model allowlist 403、sessionId 捕获（Claude Code/Codex/OpenCode 原生 header + generic/affinity header 优先级、trim、截断 256；缺失时回退网关会话指纹（body 带非空 messages）/无 messages 回退 NULL/header 值优先于指纹，非流式 + 流式写库路径携带；Named Route 原生 session 在压缩改写首条 user 后仍复用 binding）
   - `src/lib/gateway/session`：会话指纹提取（截断/多 system/多模态/无 user）+ hash 稳定性 + LRU binding store
@@ -32,10 +33,10 @@
   - `src/routes/api/admin/model-prices/route.test`：Admin API 集成测试（临时 SQLite + 真实 handler + 签名 token）——GET 行集与徽标状态（active/inactive/待确认/未匹配/有更新/已下架）、PUT 手动编辑（source='manual' 清空 modelsDevId、model 名含 `/`）、DELETE、select 落库、auto-fill `mode=force` 分支 + 缺省 fill 兼容 + 非法 mode 400、**force 下快照无价条目不覆盖已有价且存量 0 价行只标 zeroNoPrice**、**select 对“仅 input”条目 404（区分文案 no official price）**、**candidates 响应带 `hasCost` 且无价候选不被预选**、未带 withAuth 401
   - `src/routes/api/model-pricing/route.test`：模拟器数据源集成测试（临时 SQLite + 临时快照文件 + 签名 token）——已定价行 + providers 列表、provider 推断（含日期变体剥离）、`?provider=` 懒加载/未知 provider 空数组、`?search=` 命中（canonicalId 格式 + cache 回退）/无结果、未带 token 401
   - `src/lib/provider-presets`：预设合法性（protocol/baseUrl/唯一性）
-  - `src/lib/gateway/url-guard`：上游 baseUrl SSRF 防护（环回/私有/链路本地/元数据 IP 拒绝、DNS 解析后分类、ALLOW_PRIVATE_UPSTREAMS 逃生开关）+ **十六进制 IPv4-mapped IPv6**（`::ffff:7f00:1` / `::ffff:a00:1` / 全展开 / IPv4-compatible / NAT64）+ **URL 方括号 hostname**（`[::1]` 不当域名走 DNS）+ **公网 HTTP/HTTPS 兼容 / 环回私网例外** + `expandIpv6`/`extractEmbeddedIpv4`/`isLoopbackHost`/`isBlockedOutboundIp` 基础正确性
-  - `src/lib/gateway/outbound-guard`（**连接时 SSRF**）：`createGuardedLookup` 对公网地址放行、对 rebinding 回环地址抛 `ERR_BLOCKED_OUTBOUND_ADDRESS`、`all:true` 多地址任一私网即拒、解析错误/空结果传播 `ENOTFOUND`、`ALLOW_PRIVATE_UPSTREAMS=true` 放行；`getOutboundDispatcher` 无 proxyUrl 返回共享受保护 Agent（`getDirectDispatcher`）、有 proxyUrl 返回 `ProxyAgent`
+  - `src/lib/gateway/url-guard`：中心例外（`CENTER_URL` 为内网字面 IP/`.local` 时 sync 放行它自己，upstream/proxy 与其他内网目标仍拒，公网中心不放开内网，`169.254/16`+`fe80::/10` 永不放行）+ 上游 baseUrl SSRF 防护（环回/私有/链路本地/元数据 IP 拒绝、DNS 解析后分类、ALLOW_PRIVATE_UPSTREAMS 逃生开关）+ **十六进制 IPv4-mapped IPv6**（`::ffff:7f00:1` / `::ffff:a00:1` / 全展开 / IPv4-compatible / NAT64）+ **URL 方括号 hostname**（`[::1]` 不当域名走 DNS）+ **公网 HTTP/HTTPS 兼容 / 环回私网例外** + `expandIpv6`/`extractEmbeddedIpv4`/`isLoopbackHost`/`isBlockedOutboundIp` 基础正确性
+  - `src/lib/gateway/outbound-guard`（**连接时 SSRF**）：`createGuardedLookup` 对公网地址放行、对 rebinding 回环地址抛 `ERR_BLOCKED_OUTBOUND_ADDRESS`、`all:true` 多地址任一私网即拒、解析错误/空结果传播 `ENOTFOUND`、`ALLOW_PRIVATE_UPSTREAMS=true` 放行、`allowCenterHost` 只放行 `CENTER_URL` 自己解析出的内网地址（其他域名/元数据地址仍拦）；`getOutboundDispatcher` 无 proxyUrl 返回共享受保护 Agent（`getDirectDispatcher`）、有 proxyUrl 返回 `ProxyAgent`
   - `src/lib/gateway/url-utils`：`joinUrlPath` 前缀去重 + `sanitizePathSegments` `..` 段净化（逃逸返回 null）
-  - `src/lib/net/client-ip`：限流 IP 可信源（TRUSTED_PROXY 开关、XFF 伪造防护）+ **socket 对端地址**（内部 header `x-internal-remote-addr`、`isLoopbackAddress` 认 127.x/::1/IPv4-mapped（供 `local-bypass` 判定）、未开可信反代时以对端地址做桶）；`src/server/dispatch.test` 钉住对端地址写入与客户端同名 header 被覆盖
+  - `src/lib/net/client-ip`：限流 IP 可信源（TRUSTED_PROXY 开关、XFF 伪造防护）+ **socket 对端地址**（内部 header `x-internal-remote-addr`、`isLoopbackAddress` 认 127.x/::1/IPv4-mapped（供 `local-bypass` 判定）、未开可信反代时以对端地址做桶且 loopback 对端也不采信客户端 header）；`src/server/dispatch.test` 钉住对端地址写入与客户端同名 header 被覆盖
   - `src/lib/auth/totp-lock`：TOTP 失败计数 + 指数锁定（settings 表持久化，防重启清零）
   - `src/lib/auth/totp-replay`：TOTP 重放防护（`totp_last_counter` 存 `{secretHash, counter}`，同一 secret 只接受 counter 严格递增的码；**三态 `ok|replay|invalid`**：路由侧只对 invalid 计 `recordTotpFailure()`，replay 与 invalid 响应完全一致（不产生 oracle）；**全局 promise 链串行化**读-判-写，并发同码恰一个 ok；用例：`totp-replay.test.ts`（三态/时钟回拨/换绑重新起算/并发串行）+ `totp/route.test` 的「重放 400 且不计失败次数、错码照常计数」）
   - `src/lib/stats-query`：静态断言聚合口径（Total Input = `SUM(input_tokens) + SUM(cache_read)`；防止 totalInput 回退为纯 `SUM(input_tokens)` 或 totalInputUncached 再次减去 `cache_read`）+ 日期过滤必须直比较（sargable，防 strftime 套列导致索引失效）+ **agent 维度静态断言**（不再按 `agent` 列过滤、`user_agent IN (uas)` / `IS NULL` 条件）
@@ -48,15 +49,26 @@
   - `src/lib/audit-columns`：审计日志表可见列 id 列表（默认全列、已知 id 校验、按定义序归一、坏 JSON/空值回退全列）
   - `src/lib/gateway/probe`：探活请求构造（三协议 + responses 双风格）+ 出站头（基线常量 + 注入 key + transforms 应用，override/fill/disabled、变量展开含单次探测内恒定的临时 sessionId）+ 双风格回退判定 + 3xx 不跟随（redirect manual）
   - `src/lib/gateway/quota`：配额窗口计算与超限判定（rpm/tpm/daily/monthly）
+  - `src/lib/gateway/lease`：relay lease 封装（X25519 ECDH + HKDF(planId) + AES-256-GCM）——seal→open 往返、临时公钥不复用、**AAD 篡改（换 planId/upstreamId/keyId）全部失败**、错私钥/坏 wire/非 v1 前缀 fail-closed、过期判定 ±120s
+  - `src/lib/gateway/plan.contract`（**relay 契约基础**）：同一份 fixture + 同一份 deps 假实现分别跑 `handleProxyRequest`（oracle，记录真实 outbound 尝试序列）与 `buildPlan()`，断言命名路由 priority+健康稳定重排+pinHop、givenUp 剔除、嵌套 auto 展开（exact > wildcard）、分类器命中置顶/已有 binding 不调分类器、binding 失效回退、单目标跳分类器、无 key 不产生 hop、passthrough 语义、四个错误码、同名自动路由 overridden、自动路由 binding 置顶、responses-subresource（全 openai 链/零健康标记/恒 60s/reservedTokens=0/429-5xx 保留/givenUp 兜底/归属 403）、models 快照、session 四组合与直连逐字节相等
+  - `src/lib/device/pairing`：配对码字符集/格式/归一化、码与 device token 只存 sha256、展示名清洗
+  - `src/lib/device/report`：report → 健康标记分 mode（router 403/404 → model 级；403 html / 429 / 5xx 不标；401+网络错误要同 upstream 全 key 覆盖才 markUnhealthy；responses-create 的 403/404 不标；subresource 零标记；winner → markHealthy+markModelHealthy；伪造 hopIndex 丢弃）
+  - `src/lib/auth/device-guard`：device token 放行/撤销 401/未知 401/形状校验/`last_seen_at` 异步刷新
+  - `src/routes/api/device/pair/{start,poll}`：码格式与落库哈希、每 IP pending ≤ 3、**限流先于读 body**、pending 428 → authorize → 一次取 token → 复用 400、reauth 复用 device 行、错 secret 3 次作废、slow_down 翻倍、expired_token、lookup 只读不消费码
+  - `src/routes/api/device/plan`：device token 401 / vk 指纹 401 / 版本过低 426 / allowlist 403 / 配额 429 / model_not_found 404 / 正常 plan（lease 用设备私钥可解、AAD 绑定正确、URL 与 hop 一致、落库素材与配额预留）/ models 模式快照 / body 超 8KB 413
+  - `src/routes/api/device/report`：usage 写 `token_records`（device_id + plan 行的 session/request_model）、幂等（重复只生效一次）、planId 不存在/跨 device 404、client_aborted 不写 usage、router 404 → model 级标记、responses-create 404 → 零标记
+  - `src/routes/api/admin/devices*`：列表状态派生与 30 天记录数、改名/撤销/解除撤销落库 + 审计、删除（清 `device_plans`，`token_records.device_id` 置 NULL 保留记录）、统计块、全部未带会话 token 401（rotate-token 已删除，不再有对应用例）
+  - `src/relay/prepare` / `src/relay/executor`：model/stream/会话素材/vkFp/headerNames 提取、413 与坏 JSON、query key 剔除、hop model 改写（gemini 不动 body）、404 换 hop 而 429/5xx 同 key 重试、3xx 视为失败、私网双条件跳过（不污染健康）、last-4xx 透传、流式 usage + ttft
+  - `src/lib/db/migrate`（补）：relay 补列幂等（device_id / key_fingerprint）+ vkFp 回填（可解密行回填、坏密文跳过、重跑不报错）
   - `src/lib/gateway/quota-inflight`：进程内 in-flight 预留（按 vk 隔离、幂等释放、非法 token 估算归零）；`proxy.test` 的 quota 段另有「maxRpm=2 时第 3 个并发在途请求 429、请求结束（body 读完触发 onComplete）后额度恢复」用例
   - `src/lib/gateway/upstream-client`：模型列表拉取 + 3xx 不跟随（redirect manual，防 key 跨源泄露）
   - `src/lib/gateway/response-rewriter`：响应体模型名改写
   - `src/lib/models-dev/snapshot`：快照拉取/缓存/消毒、**3xx 不跟随（`redirect: manual`）+ 受保护直连 dispatcher 注入 + 响应体 20MB 流式封顶**（`fetchModelsDevData` 默认实现是 `outboundFetch`，测试用 `setOutboundFetchImpl()` 注入）
   - `src/lib/auth/guard.test`：`resolveActiveKeyId`（新格式放行 / legacy 升级换发 / 未知 401）+ `withAuth` 静默轮换（legacy token 经 `X-Session-Token` 换新 keyId、换发后不再续期、不越过 epoch 吊销）
-  - `src/lib/auth/setup`：首次设置向导闸门（canRunSetup 双条件 + runSetup 事务 re-check）+ **弱 key 仅提示**（runSetup 接受弱 key 并签发会话）+ **弱 env 可登录但 setup 仍关闭**（`getEnvAdminKeysConfigured()` 与 `getEnvAdminKeys()` 都保留弱 key）
+  - `src/lib/auth/setup`：首次设置向导闸门（canRunSetup 双条件 + runSetup 事务 re-check）+ 一次性 bootstrap token（格式/校验/错缺拒绝）+ **弱 key 仅提示**（runSetup 接受弱 key 并签发会话）+ **弱 env 可登录但 setup 仍关闭**（`getEnvAdminKeysConfigured()` 与 `getEnvAdminKeys()` 都保留弱 key）
   - `src/lib/auth/request-body`：认证端点 body 上限（content-length 声明超限直接拒、chunked 边读边累计超限、合法 JSON/坏 JSON/空 body、非对象归一 `{}`、自定义 limit）
   - `src/routes/api/auth/login/route.test`：401/400 语义 + **限流先于读 body**（缺 key/坏 JSON/超大 body 均计数，第 11 次 429，成功登录清零）+ 弱/强 env key 均可登录 / DB key 优先
-  - `src/routes/api/auth/setup/route.test`：弱 key 200 且正常写库、弱 env key 已配置时 403、413/400、限流顺序
+  - `src/routes/api/auth/setup/route.test`：弱 key 200 且正常写库、弱 env key 已配置时 403、缺/错 setup token → 403 不写库、413/400、限流顺序
   - `src/routes/api/admin/auth/api-key/route.test`：401、弱/强新 key 均落库 + token_epoch+1
   - `src/lib/client/api-client`：会话 token 只写 **sessionStorage**（localStorage 不写不读）、apiLogin 落 token、apiFetch 带 `X-API-Key` 与滑动续期回写、401 清空 token
   - `src/lib/auth/recovery-codes`（**原子消费**）：并发复用同一码只成功一次（含归一化等价写法）、并发不同码互不干扰、落库标记不可复活
@@ -82,7 +94,7 @@
   - `src/lib/gateway/url-guard`（运行时部分）：`assertOutboundUrlAllowed` 三 scope 矩阵 + 字面 IP 不依赖 DNS 的拦截 + `isLoopbackIp` 精度
   - `src/lib/gateway/proxy-dispatcher`（**ProxyAgent 防 rebinding**）：`buildProxyAgentOptions().proxyTls.lookup` 存在且按地址分类；本地 TCP 假代理 + `https://localhost` 代理主机 → 建连前拦截（**连接数 0** + `ERR_BLOCKED_OUTBOUND_ADDRESS`），`ALLOW_PRIVATE_UPSTREAMS=true` 才真正连上；运行时允许公网 HTTP 代理、拒绝私网字面 IP 代理；sync 专用 Agent 与直连 Agent 区分
   - `src/lib/sync/pusher-loopback.test`（**真实出站**）：无 mock，`http://localhost` / `http://127.0.0.1` 目标真实推送成功（ingest token、payload、游标推进）；非 loopback 私网 HTTP/HTTPS 目标被拦下（0 请求、token 不出网、游标不动、`lastError.type=config`）
-  - `src/routes/api/dashboard/route.test` / `src/routes/api/records/route.test`：Dashboard/Records API 集成（含 agent 参数按派生工具名反找 / unknown 走 IS NULL / 未知 agent 400 / 多选：重复 query 参数、UA 并集、provider 与 model 多值并集、混合未知名 400、手动 model alias 下的归一化名筛选 / records 行 `keyName`）
+  - `src/routes/api/dashboard/route.test` / `src/routes/api/records/route.test`：Dashboard/Records API 集成（含 agent 参数按派生工具名反找 / unknown 走 IS NULL / 未知 agent 400 / 多选：重复 query 参数、UA 并集、provider 与 model 多值并集、device 与 vk 维度取并集且未知值 400、混合未知名 400、手动 model alias 下的归一化名筛选 / records 行 `keyName`）
   - `src/lib/ingest/validate.test`：payload 校验（instance 格式、结构错误 400、批量上限、部分接受 skippedInvalid、token 非负、userAgent 截断、sessionId 兼容——string/null/缺失（旧 B）→ 落库口径、trim + 截断 256、非 string 类型 skip、空批）
   - `src/routes/ingest/records/route.test`：ingest 端点集成（临时 SQLite + 真实 handler + 真实 token）——401/禁用、缺 instanceUid 400、2MB、400 超限、uid TOFU 绑定与 instance_mismatch、字段改写（remote 前缀 + vk=-1 + remote_instance_uid + sessionId + createdAt 保留）、同 epoch 去重重推、epoch 变化重置水位、部分接受、同实例并发串行化、**同名不同 uid 双设备水位独立**、**同 uid 改名 instance_name 刷新**
   - `src/lib/sync/pusher.test`：推送 worker（mock fetch）——**存量公网 http 配置可推送 + 非环回私网配置 fail-closed（不发请求、`lastError.type=config`、游标不动）+ 环回 http 可推送 + `redirect:manual` 与受保护 dispatcher** ——成功推进（含 -1 哨兵夹心、redirect=manual、payload 携带 instanceUid + sessionId、boundUid ack 锁定）、401 不 drop、5xx/网络不 drop、400 五十次自动 drop 累计计数、skippedInvalid 计入 dropped、未配置不启动、多批推送；错误诊断 `describeFetchError`（ECONNREFUSED + Docker localhost 提示、ENOTFOUND DNS 提示、TLS 证书提示、TimeoutError、AggregateError 多地址展开、无 cause 回退 err.message）+ HTTP 401/404 提示后缀
@@ -90,4 +102,13 @@
   - `src/routes/api/admin/sync/config/route.test`：DELETE 集成——401、清除项（target_url/token/bound_uid/last_error/last_attempt）与保留项（cursor/dropped/epoch/uid/instance/last_success）逐项断言、幂等 no-op、审计 `sync_config_deleted` 含 cursor 快照
   - `src/lib/model-prices-service.test`：可见性（近期流量 30 天窗口、推送模型行集含全历史 + 来源标注、active 判定、`inactive` 与默认可见性口径对齐、**uid 等值 + instance_name LIKE 兜底**、改名后历史行仍可发现）、徽标语义（跨快照源不判定 removed/hasUpdate、同源快照下 removed/hasUpdate、无快照不误报下架、无价条目不列下架、modelsDevId 为 null 不判定、removed/inactive 排序末尾含 active 的红 removed 行）、**无价候选与 zeroNoPrice**（仅提供 input 的条目按 no_price 不标 hasUpdate/diff、快照无价 + 已存价含 0 → `status.zeroNoPrice` 而显式 0/0 有价行与快照有价行不误报、未定价行候选全无价 → unmatched 而非 confirm）
 - 新增纯逻辑模块（如解析器、路由匹配、加密）时应同步提交单测
+- **模拟上游（`src/dev/fake-upstream/`）**：需要「真实 HTTP 上游」的测试（relay 透传、key 轮换、failover、流式 idle、usage 解析）用它，不要 mock fetch。
+  - 进程内：`const up = await createFakeUpstream({ keys, models }); up.url` 直接当 baseUrl；`up.requests` 断言收到的每个请求（key / model / body / status），`up.reset()` 清空日志与 `failFirst` 计数，`afterAll` 里 `await up.close()`（端口随机，不抢 4010）
+  - 独立进程：`npm run fake-upstream`（默认 `127.0.0.1:4010`，三协议各 2 个 model + 6 个 key，含固定 401 / 首次 503 的 key），`--config file.json --port 40xx`；控制面 `GET /__fake/requests` / `POST /__fake/reset`
+  - 能力：openai（`/v1/chat/completions`，含 SSE）/ anthropic（`/v1/messages`，含 `message_start…message_stop`）/ gemini（`/v1beta/models/<m>:generateContent|:streamGenerateContent`）/ responses（`/v1/responses`），各自 usage 字段形状（`prompt_tokens_details.cached_tokens` / `cache_read_input_tokens` / `usageMetadata` / `input_tokens_details`）+ `GET /v1/models`、`/v1beta/models`（按 key 白名单过滤）
+  - 多 key / 多 model 语义：`keys[].protocols` 限定协议、`keys[].models` 限定 model、`fail` 恒失败、`failFirst` 前 N 次失败（默认 1）、`latencyMs` 延迟；model 声明了 `protocol` 时会被端点校验（防配置错）；`keys: []` = 不校验 key
+  - 自测：`src/dev/fake-upstream/server.test.ts`（三协议非流式+流式、401/403/404 形状、协议/model 白名单、failFirst、models 列表过滤、控制面）
+- **host 侧接入（种子 + 集成测试）**：
+  - `npm run seed:fake-upstream`（`scripts/seed-fake-upstreams.ts`）：把 fake 上游写成中心的 4 条 upstream（openai/anthropic/gemini/responses，baseUrl 指向 `:4010`）+ 对应 key + 一个 vk `fake-host-demo`。幂等（同名跳过，`--force` 先删后建），`--base-url` 换地址（容器内用 `http://host.docker.internal:4010`），`--with-broken` 追加恒 401 上游与首次 503 上游（验 failover）。**需要 `ALLOW_PRIVATE_UPSTREAMS=true`**（环回 baseUrl）；`GATEWAY_SECRET` 自动按 dev 口径解析（`.env*` → 缺则读 `<db 目录>/.gateway-secret`，与 `npm run dev` 同一把），**库已存在但密钥缺失时直接报错**而不是换新密钥。中途失败不留半成品（建了 upstream 没写 key 会回滚删除）；已有空上游会在输出里单独报「无 key」提示 `--force` 重建
+  - `src/lib/gateway/proxy.fake-upstream.test.ts`：真实 HTTP 上游 + 真实 DB + `createProxyDeps()`，不 mock fetch —— 三协议非流式/流式的 usage 落库（含「`input_tokens` 不含 cache」口弸：OpenAI 的 `prompt_tokens` 含 cache）、401 换 key、跨 upstream failover、上游 403 passthrough、中心侧 403/404 不打上游
 - **`bench/` 脚本要在 Linux 原生的 `node_modules` 下跑**（WSL 里跑 `/mnt/c` 的那份会报「esbuild installed for another platform」）。`bench/docker-bench.sh` 不 `set -e`，建库/seed 失败后会静默用空库跑完整轮压测，表现为所有网关请求 401「Invalid or revoked virtual key」。正确姿势：`git archive HEAD | tar -x -C ~/tt && cd ~/tt && npm ci` 后在 `~/tt` 里跑

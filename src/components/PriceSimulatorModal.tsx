@@ -8,7 +8,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Stats } from "./StatsCards";
 import { TodayData } from "./TodayOverview";
 import { DailyData } from "./DailyUsageChart";
 import { type ModelPricing } from "@/lib/cost-utils";
@@ -83,10 +82,8 @@ interface ModelsDevProvider {
 }
 
 interface DashboardSnapshot {
-  total: Stats | null;
   today: TodayData | null;
   daily: DailyData[];
-  totalDays: number;
 }
 
 interface SectionSource {
@@ -491,28 +488,7 @@ export default function PriceSimulatorModal({
           return;
         }
         const data = json.data ?? {};
-        const totalRow = Array.isArray(data.total) ? data.total[0] : null;
         setSnapshot({
-          total: totalRow
-            ? {
-                totalInput: Number(totalRow.totalInput || 0),
-                totalOutput: Number(totalRow.totalOutput || 0),
-                totalInputCached: Number(totalRow.totalInputCached || 0),
-                totalInputUncached: Number(totalRow.totalInputUncached || 0),
-                totalCacheWrite: Number(totalRow.totalCacheWrite || 0),
-                count: Number(totalRow.count || 0),
-                totalCost: Number(totalRow.totalCost || 0),
-                costPerMillionTokens: Number(totalRow.costPerMillionTokens || 0),
-                costPerMillionInput: Number(totalRow.costPerMillionInput || 0),
-                costPerMillionCacheRead: Number(
-                  totalRow.costPerMillionCacheRead || 0
-                ),
-                costPerMillionCacheWrite: Number(
-                  totalRow.costPerMillionCacheWrite || 0
-                ),
-                costPerMillionOutput: Number(totalRow.costPerMillionOutput || 0),
-              }
-            : null,
           today: data.today
             ? {
                 totalInput: Number(data.today.totalInput || 0),
@@ -534,7 +510,6 @@ export default function PriceSimulatorModal({
               }
             : null,
           daily: Array.isArray(data.daily) ? data.daily : [],
-          totalDays: Number(data.totalDays) || 0,
         });
       })
       .catch((err) => {
@@ -778,13 +753,6 @@ export default function PriceSimulatorModal({
     if (!snapshot) return [];
     const tz = getClientTimezoneOffsetMinutes();
     const sources: SectionSource[] = [
-      {
-        id: "total",
-        title: `Total Summary (${snapshot.totalDays} Day${
-          snapshot.totalDays !== 1 ? "s" : ""
-        })`,
-        data: snapshot.total,
-      },
       { id: "today", title: "Today", data: snapshot.today },
     ];
 
@@ -832,10 +800,7 @@ export default function PriceSimulatorModal({
   };
 
   const hasData = Boolean(
-    snapshot &&
-      (snapshot.total ||
-        snapshot.today ||
-        snapshot.daily.length > 0)
+    snapshot && (snapshot.today || snapshot.daily.length > 0)
   );
 
   const rows: Array<{

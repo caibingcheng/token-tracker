@@ -24,14 +24,14 @@ export const POST = withAuth(async (request: NextRequest, ctx: any) => {
       await db.select().from(upstreamsTable).where(eq(upstreamsTable.id, upstreamId))
     )[0];
     if (!upstream) {
-      return NextResponse.json({ success: false, error: "Upstream not found" }, { status: 404 });
+      return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
     }
 
     const models = parseEnabledModels(upstream.enabledModels).filter((m) => !m.endsWith("*"));
     if (models.length === 0) {
       return NextResponse.json({
         success: false,
-        error: "No concrete models configured for this upstream",
+        error: "No concrete models configured for this provider",
       });
     }
 
@@ -39,7 +39,7 @@ export const POST = withAuth(async (request: NextRequest, ctx: any) => {
     if (keys.length === 0) {
       return NextResponse.json({
         success: false,
-        error: "No enabled API key configured for this upstream",
+        error: "No enabled API key configured for this provider",
       });
     }
 

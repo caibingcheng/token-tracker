@@ -135,12 +135,17 @@ export default function StatsCards({ stats, totalDays = 0, loading, error, topMo
       : []),
   ];
 
+  // 卡片数决定列数：带成本时 4 张，不带时 3 张（否则桌面宽屏会留出一个空格子）
+  const gridClass = `grid grid-cols-1 sm:grid-cols-2 ${
+    showCost ? "lg:grid-cols-4" : "lg:grid-cols-3"
+  } gap-4`;
+
   if (loading) {
     return (
       <div className="bg-white rounded-lg shadow p-6 mb-8 animate-pulse">
         <div className="h-6 bg-gray-200 rounded w-40 mb-4"></div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
+        <div className={gridClass}>
+          {(showCost ? [1, 2, 3, 4] : [1, 2, 3]).map((i) => (
             <div key={i} className="bg-gray-50 rounded-lg p-4 md:p-6">
               <div className="h-4 bg-gray-200 rounded w-20 mb-2"></div>
               <div className="h-8 bg-gray-200 rounded w-24"></div>
@@ -164,8 +169,11 @@ export default function StatsCards({ stats, totalDays = 0, loading, error, topMo
     <div className="bg-white rounded-lg shadow p-6 mb-8">
       <h2 className="text-lg font-semibold mb-4">
         Total Summary ({totalDays} Day{totalDays !== 1 ? "s" : ""})
+        <span className="ml-2 text-xs font-normal text-gray-400">
+          · all time, ignores filters
+        </span>
       </h2>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className={gridClass}>
         {cardValues.map((card) => (
           <div key={card.label} className="bg-gray-50 rounded-lg p-4 md:p-6 flex flex-col">
             <h3 className="text-sm font-medium text-gray-500" title={card.label === "Avg cost / 1M tokens" ? "Pricing from models.dev" : undefined}>

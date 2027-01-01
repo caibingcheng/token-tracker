@@ -175,7 +175,7 @@ function EffectiveBadge({ effective }: { effective: EffectiveRoute }) {
     return (
       <span
         className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700"
-        title="Top-priority upstream is unhealthy; requests are routed to this fallback"
+        title="Top-priority provider is unhealthy; requests are routed to this fallback"
       >
         failover
       </span>
@@ -544,7 +544,7 @@ export default function ModelsPanel() {
                 columns={[
                   { label: "Model" },
                   { label: "Protocol" },
-                  { label: "Winner Upstream" },
+                  { label: "Winner Provider" },
                   { label: "Priority" },
                   { label: "Pattern" },
                   { label: "Type" },
@@ -671,7 +671,7 @@ export default function ModelsPanel() {
                                 </p>
                               )}
                                 <div className="mb-2 font-medium text-gray-600">
-                                  All matching upstreams
+                                  All matching providers
                                 </div>
                                 <div className="space-y-1">
                                   {route.candidates.map((c) => {
@@ -744,7 +744,7 @@ export default function ModelsPanel() {
 {hasConflict && route.effective.winner && (
                                   <p className="mt-2 text-[11px] text-gray-500">
                                     Winner is determined by exact match first, then lowest priority number.
-                                    Ties are broken by upstream order.
+                                    Ties are broken by provider order.
                                   </p>
                                 )}
                               </div>
@@ -855,7 +855,7 @@ export default function ModelsPanel() {
                           </p>
                         )}
                         <div className="mb-2 font-medium text-gray-600">
-                          All matching upstreams
+                          All matching providers
                         </div>
                         <div className="space-y-1">
                           {route.candidates.map((c) => {
@@ -928,7 +928,7 @@ export default function ModelsPanel() {
                         {hasConflict && route.effective.winner && (
                           <p className="mt-2 text-[11px] text-gray-500">
                             Winner is determined by exact match first, then lowest priority number.
-                            Ties are broken by upstream order.
+                            Ties are broken by provider order.
                           </p>
                         )}
                       </div>
@@ -1045,7 +1045,7 @@ export default function ModelsPanel() {
           if (visibleRows.length === 0) {
             return (
               <div className="py-8 text-center text-sm text-gray-400">
-                No models with pricing info. Save an upstream with concrete models to get started.
+                No models with pricing info. Save a provider with concrete models to get started.
               </div>
             );
           }
@@ -1055,7 +1055,7 @@ export default function ModelsPanel() {
                 <AdminTableHead
                   columns={[
                     { label: "Model" },
-                    { label: "Upstreams" },
+                    { label: "Providers" },
                     { label: "Input", align: "right" },
                     { label: "Output", align: "right" },
                     { label: "Cache Rd", align: "right" },
@@ -1125,7 +1125,7 @@ export default function ModelsPanel() {
                       <div className="min-w-0">
                         <CopyableCode className="text-xs">{row.model}</CopyableCode>
                         <p className="mt-0.5 text-[11px] text-gray-400">
-                          {row.upstreams.length > 0 ? row.upstreams.join(", ") : "No upstream"}
+                          {row.upstreams.length > 0 ? row.upstreams.join(", ") : "No provider"}
                         </p>
                       </div>
                       <PriceBadges row={row} onAdopt={() => adoptUpdate(row)} onPick={() => setPricePickerModel(row.model)} />

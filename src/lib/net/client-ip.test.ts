@@ -69,6 +69,27 @@ describe("resolveClientIp", () => {
     process.env.TRUSTED_PROXY = "true";
     expect(resolveClientIp(new Request("https://example.com"))).toBeNull();
   });
+
+  it("对端是 loopback（同机反代）也仍用对端地址：不自动采信可被客户端伪造的 header", () => {
+    delete process.env.TRUSTED_PROXY;
+    expect(
+      resolveClientIp(
+        makeRequest({
+          "x-internal-remote-addr": "127.0.0.1",
+          "x-real-ip": "198.51.100.7",
+        })
+      )
+    ).toBe("127.0.0.1");
+    // 反代未覆盖 XFF 时客户端可以自带：未开可信模式不得把它当限流键
+    expect(
+      getRateLimitKey(
+        makeRequest({
+          "x-internal-remote-addr": "127.0.0.1",
+          "x-forwarded-for": "1.2.3.4",
+        })
+      )
+    ).toBe("127.0.0.1");
+  });
 });
 
 describe("getRateLimitKey", () => {

@@ -42,6 +42,7 @@ export const GET = withAuth(async (request: NextRequest, ctx: any) => {
       .from(upstreamKeysTable)
       .where(eq(upstreamKeysTable.upstreamId, upstreamId))
       .orderBy(upstreamKeysTable.id);
+    // per-device key 功能已移除：所有 key 都是通用 key（直连/relay 共用）
     try {
       return NextResponse.json({
         success: true,
@@ -71,7 +72,7 @@ export const POST = withAuth(async (request: NextRequest, ctx: any) => {
       await db.select().from(upstreamsTable).where(eq(upstreamsTable.id, upstreamId))
     )[0];
     if (!upstream) {
-      return NextResponse.json({ success: false, error: "Upstream not found" }, { status: 404 });
+      return NextResponse.json({ success: false, error: "Provider not found" }, { status: 404 });
     }
 
     let body: Record<string, unknown>;

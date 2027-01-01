@@ -102,6 +102,25 @@ describe("virtual-keys admin routes - quotaUsage", () => {
     expect(res.status).toBe(401);
   });
 
+  it("GET: enabled 优先、组内按 name A→Z（与 upstreams 同口径）", async () => {
+    const token = await makeToken();
+    await insertVk({ name: "c-vk" });
+    await insertVk({ name: "a-vk" });
+    await insertVk({ name: "b-vk" });
+    await withSkipCache(async () => {
+      // 名字排在 A 之前，但 disabled —— 用来证明 enabled 优先于 name
+      await db.insert(virtualKeysTable).values({
+        name: "0-disabled-vk",
+        apiKeyEncrypted: encryptSecret("vk-disabled"),
+        enabled: 0,
+        enabledModels: '["*"]',
+      });
+    });
+    const res = await GET(req("/api/admin/virtual-keys", "GET", token));
+    const data = await res.json();
+    expect(data.data.map((r: any) => r.name)).toEqual(["a-vk", "b-vk", "c-vk", "0-disabled-vk"]);
+  });
+
   it("GET: unlimited vk returns quotaUsage null (no window queries)", async () => {
     await insertVk({ name: "unlimited-vk" });
     const token = await makeToken();

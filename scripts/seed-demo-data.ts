@@ -2,8 +2,13 @@
  * 生成演示用 token_records / model_prices 数据（本地开发 / UI 调试）。
  *
  * 用法：
- *   npm run seed:demo -- --reset     # 清空 token_records + model_prices 后重新生成
+ *   npm run seed:demo -- --reset                     # 清空 token_records + model_prices 后重新生成
+ *   npm run seed:demo -- --reset --per-day=10000     # 每天固定 10000 条（今日按已过时长折算）
+ *   npm run seed:demo -- --reset --days=30 --per-day=500
  *   npx tsx scripts/seed-demo-data.ts --reset
+ *
+ * 不传 --per-day 时每日条数随机（周末打折、约 8% 空日，90 天约 1200 条）；
+ * 传了则每天固定 N 条，周末不打折、无空日，今日条数按已过时长比例折算。
  *
  * 不带 --reset 时，若 token_records 已有数据则直接退出（避免重复灌数据）。
  * 只写 token_records 与 model_prices，不碰 settings / upstreams / virtual_keys。
@@ -13,7 +18,24 @@ import path from "node:path";
 
 const DB_PATH =
   process.env.SQLITE_DATABASE_PATH || path.join(".", "data", "token-tracker.db");
-const DAYS = 90;
+
+// 只支持 --name=value 形式，缺失时返回 null 用调用方默认值
+function argNumber(name: string): number | null {
+  const prefix = `--${name}=`;
+  const raw = process.argv.find((a) => a.startsWith(prefix));
+  if (raw === undefined) return null;
+  const value = Number(raw.slice(prefix.length));
+  if (!Number.isInteger(value) || value <= 0) {
+    console.error(`--${name} 需要正整数，收到：${raw.slice(prefix.length)}`);
+    process.exit(1);
+  }
+  return value;
+}
+
+const DAYS = argNumber("days") ?? 90;
+const PER_DAY = argNumber("per-day");
+// 生成端按天产出，插入端按批提交，避免大数量时全量 Row 堆在内存里
+const BATCH_SIZE = 5000;
 const RESET = process.argv.includes("--reset");
 
 interface Price {
@@ -180,15 +202,21 @@ function buildRecord(at: Date): Row {
   };
 }
 
-function dayRecords(dayStart: Date, isToday: boolean): Row[] {
+function dayRecords(dayStart: Date, isToday: boolean, perDay: number | null): Row[] {
   const weekday = dayStart.getDay();
   const weekendFactor = weekday === 0 || weekday === 6 ? 0.45 : 1;
-  // 8% 的往日无流量，制造热力图空洞
-  if (!isToday && rand() < 0.08) return [];
-  const count = isToday
-    ? int(16, 24)
-    : Math.max(1, Math.round(int(8, 26) * weekendFactor));
   const now = new Date();
+  // 8% 的往日无流量，制造热力图空洞；显式指定每日条数时关掉，保证「每天 N 条」
+  if (perDay === null && !isToday && rand() < 0.08) return [];
+  const count =
+    perDay === null
+      ? isToday
+        ? int(16, 24)
+        : Math.max(1, Math.round(int(8, 26) * weekendFactor))
+      : isToday
+        ? // 今日只铺到当前时刻，与 90 天趋势量级对齐
+          Math.max(1, Math.round(perDay * ((now.getTime() - dayStart.getTime()) / 86400000)))
+        : perDay;
   const rows: Row[] = [];
   for (let i = 0; i < count; i++) {
     let at: Date;
@@ -226,14 +254,6 @@ function main() {
     process.exit(1);
   }
 
-  const rows: Row[] = [];
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  for (let i = DAYS - 1; i >= 0; i--) {
-    const dayStart = new Date(today.getTime() - i * 86400000);
-    rows.push(...dayRecords(dayStart, i === 0));
-  }
-
   const insertRecord = db.prepare(`
     INSERT INTO token_records (
       model, provider, agent, input_tokens, output_tokens, cache_read, cache_write,
@@ -263,28 +283,48 @@ function main() {
 
   const oldPrices = (db.prepare("SELECT COUNT(*) AS c FROM model_prices").get() as { c: number }).c;
 
-  const insertAll = db.transaction(() => {
-    db.prepare("DELETE FROM token_records").run();
-    db.prepare("DELETE FROM sqlite_sequence WHERE name = 'token_records'").run();
-    for (const row of rows) insertRecord.run(row);
+  db.prepare("DELETE FROM token_records").run();
+  db.prepare("DELETE FROM sqlite_sequence WHERE name = 'token_records'").run();
 
-    db.prepare("DELETE FROM model_prices").run();
-    const now = new Date().toISOString();
-    for (const price of PRICES) insertPrice.run({ ...price, updatedAt: now });
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const todayIso = today.toISOString();
+
+  const stats = { count: 0, input: 0, output: 0, cacheRead: 0, today: 0 };
+  let pending: Row[] = [];
+  const insertBatch = db.transaction((batch: Row[]) => {
+    for (const row of batch) insertRecord.run(row);
   });
-  insertAll();
+  const flush = () => {
+    if (pending.length === 0) return;
+    insertBatch(pending);
+    pending = [];
+  };
 
-  const todayRows = rows.filter((r) => r.created_at >= today.toISOString()).length;
-  const totals = db
-    .prepare(
-      "SELECT COUNT(*) AS c, SUM(input_tokens) AS i, SUM(output_tokens) AS o, SUM(cache_read) AS cr FROM token_records"
-    )
-    .get() as { c: number; i: number; o: number; cr: number };
+  for (let i = DAYS - 1; i >= 0; i--) {
+    const dayStart = new Date(today.getTime() - i * 86400000);
+    for (const row of dayRecords(dayStart, i === 0, PER_DAY)) {
+      pending.push(row);
+      stats.count++;
+      stats.input += row.input_tokens;
+      stats.output += row.output_tokens;
+      stats.cacheRead += row.cache_read;
+      if (row.created_at >= todayIso) stats.today++;
+      if (pending.length >= BATCH_SIZE) flush();
+    }
+  }
+  flush();
+
+  db.transaction(() => {
+    db.prepare("DELETE FROM model_prices").run();
+    const updatedAt = new Date().toISOString();
+    for (const price of PRICES) insertPrice.run({ ...price, updatedAt });
+  })();
 
   console.log(`DB: ${DB_PATH}`);
   console.log(`清除旧数据：token_records ${existing} 行、model_prices ${oldPrices} 行`);
-  console.log(`写入：${totals.c} 条记录（今日 ${todayRows} 条），${DAYS} 天`);
-  console.log(`Tokens：input ${totals.i} / output ${totals.o} / cache_read ${totals.cr}`);
+  console.log(`写入：${stats.count} 条记录（今日 ${stats.today} 条），${DAYS} 天`);
+  console.log(`Tokens：input ${stats.input} / output ${stats.output} / cache_read ${stats.cacheRead}`);
   console.log(`模型：${MODELS.length} 个，价格行：${PRICES.length} 个`);
   db.close();
 }

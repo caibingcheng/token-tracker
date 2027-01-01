@@ -25,8 +25,8 @@ const eslintConfig = defineConfig([
     },
   },
   {
-    // CJS 文件（配置文件与本机性能脚本）必须用 require
-    files: ["*.config.js", "next.config.js", "bench/**/*.cjs"],
+    // CJS 文件（配置文件、本机性能脚本、桌面外壳）必须用 require
+    files: ["*.config.js", "next.config.js", "bench/**/*.cjs", "desktop/**/*.js"],
     rules: { "@typescript-eslint/no-require-imports": "off" },
   },
   globalIgnores([
@@ -36,6 +36,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     "data/**",
     "scripts/**",
+    // 桌面壳 electron-builder 产物（含 win-unpacked/resources/relay.js bundle）
+    "desktop/dist/**",
   ]),
 ]);
 

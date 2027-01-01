@@ -11,18 +11,20 @@ import { useBodyScrollLock } from "@/hooks/useBodyScrollLock";
 import ModalPortal from "./ModalPortal";
 import { useSidebarActions, NumberFormatToggle } from "./AppSidebar";
 
-type FilterKey = "provider" | "model" | "agent";
+type FilterKey = "provider" | "model" | "agent" | "device" | "vk";
 
 interface FilterOption {
   id: string;
   name: string;
 }
 
-// 顺序与 Dashboard 筛选栏一致：Agent → Provider → Model
+// 顺序与 Dashboard 筛选栏一致：Agent → Provider → Model → Device → Key
 const FILTERS: Array<{ key: FilterKey; label: string; endpoint: string; allLabel: string }> = [
   { key: "agent", label: "Agent", endpoint: "/api/agents", allLabel: "All Agents" },
   { key: "provider", label: "Provider", endpoint: "/api/providers", allLabel: "All Providers" },
   { key: "model", label: "Model", endpoint: "/api/models", allLabel: "All Models" },
+  { key: "device", label: "Device", endpoint: "/api/devices", allLabel: "All Devices" },
+  { key: "vk", label: "Key", endpoint: "/api/keys", allLabel: "All Keys" },
 ];
 
 // URL 里的空串 / "all"（旧链接）视为未筛选
@@ -75,6 +77,8 @@ export default function RecordsPage() {
     provider: [],
     model: [],
     agent: [],
+    device: [],
+    vk: [],
   });
   const [pageSize, setPageSize] = useState<number>(100);
   // 自动刷新默认开启（页面可见时每 15s 静默刷新，可手动关掉）
@@ -93,13 +97,17 @@ export default function RecordsPage() {
       provider: searchParams.getAll("provider").filter(isActiveFilter),
       model: searchParams.getAll("model").filter(isActiveFilter),
       agent: searchParams.getAll("agent").filter(isActiveFilter),
+      device: searchParams.getAll("device").filter(isActiveFilter),
+      vk: searchParams.getAll("vk").filter(isActiveFilter),
     }),
     [searchParams]
   );
   const hasFilter =
     selected.provider.length > 0 ||
     selected.model.length > 0 ||
-    selected.agent.length > 0;
+    selected.agent.length > 0 ||
+    selected.device.length > 0 ||
+    selected.vk.length > 0;
   const activeFilterCount = FILTERS.filter((filter) => selected[filter.key].length > 0).length;
 
   // 移动端抽屉：Esc 关闭（抽屉是浮层，Esc 是键盘用户的退出路径）
@@ -151,6 +159,8 @@ export default function RecordsPage() {
         provider: [],
         model: [],
         agent: [],
+        device: [],
+        vk: [],
       };
       FILTERS.forEach((filter, index) => {
         const result = results[index];
@@ -469,6 +479,8 @@ export default function RecordsPage() {
           selectedProvider={selected.provider}
           selectedModel={selected.model}
           selectedAgent={selected.agent}
+          selectedDevice={selected.device}
+          selectedVk={selected.vk}
           pageSize={pageSize}
           autoRefresh={autoRefresh}
           refreshKey={refreshKey}

@@ -68,7 +68,7 @@ export const POST = withAuth(async (request: NextRequest, ctx: any) => {
         await db.select().from(upstreamsTable).where(eq(upstreamsTable.id, upstreamId as number))
       )[0];
       if (!upstream) {
-        return NextResponse.json({ success: false, error: "Upstream not found" }, { status: 400 });
+        return NextResponse.json({ success: false, error: "Provider not found" }, { status: 400 });
       }
       // 有意不校验 upstream family 与 route protocol 是否一致：named route 是管理员显式
       // 配置，允许跨 family 选 target（如 relay 同时接受多种风格）；配错由运行时暴露

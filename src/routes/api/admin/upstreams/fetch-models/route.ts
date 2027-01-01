@@ -89,7 +89,7 @@ export const POST = withAuth(async (request: NextRequest) => {
     ).filter((row: any) => row.enabled === 1);
     if (keyRows.length === 0) {
       return NextResponse.json(
-        { success: false, error: "No enabled API key configured for this upstream" },
+        { success: false, error: "No enabled API key configured for this provider" },
         { status: 400 }
       );
     }

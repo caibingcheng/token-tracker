@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db, initDatabase } from "@/lib/db";
-import { tokenRecords } from "@/lib/db";
+import { tokenRecords, devicesTable } from "@/lib/db";
 import { sql, desc, eq, and, gte, lte, inArray, SQL } from "drizzle-orm";
 import { resolveProviderFilters, loadHiddenProviderGroups, anonymizeProvider } from "@/lib/provider-utils";
 import { normalizeModel, resolveNormalizedModelFilters } from "@/lib/model-utils";
@@ -9,7 +9,14 @@ import { loadModelAliases, loadAgentAliases } from "@/lib/auth/settings";
 import { resolveAgentName, resolveAgentUserAgentsMulti } from "@/lib/agent-utils";
 import { buildAgentUaWhereClause } from "@/lib/stats-query";
 import { parseFilterValues, FilterParamError } from "@/lib/filter-params";
+import {
+  resolveDimensionFilter,
+  DimensionFilterError,
+} from "@/lib/dimension-filter";
 import { withSkipCache } from "@/lib/db/cache";
+import {
+  recordsWindowStartISO,
+} from "@/lib/records-window";
 import { withAuth } from "@/lib/auth/guard";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +39,8 @@ export const GET = withAuth(async (request: NextRequest) => {
       const modelParams = parseFilterValues(searchParams, "model");
       const providerParams = parseFilterValues(searchParams, "provider");
       const agentParams = parseFilterValues(searchParams, "agent");
+      const deviceParams = parseFilterValues(searchParams, "device");
+      const vkParams = parseFilterValues(searchParams, "vk");
 
       let providerFilter: string[] | null = null;
       if (providerParams.length > 0) {
@@ -95,6 +104,12 @@ export const GET = withAuth(async (request: NextRequest) => {
 
       const conditions: SQL[] = [];
 
+      // 明细查询窗口：只查最近 RECORDS_MAX_RANGE_DAYS 天（与 Dashboard range 上限一致）。
+      // 无论前端传不传 startDate，都以这个下界为准；更早的明细只能从备份恢复。
+      conditions.push(
+        gte(tokenRecords.createdAt, recordsWindowStartISO())
+      );
+
       if (agentParams.length > 0) {
         const uaRows = await db
           .selectDistinct({ ua: tokenRecords.userAgent })
@@ -133,6 +148,23 @@ export const GET = withAuth(async (request: NextRequest) => {
         }
       }
 
+      // device / vk（vk 名 = token_records.agent 列，与 Key 列同源）
+      const dimension = await resolveDimensionFilter(deviceParams, vkParams);
+      if (dimension.deviceIds && dimension.deviceIds.length > 0) {
+        if (dimension.deviceIds.length === 1) {
+          conditions.push(eq(tokenRecords.deviceId, dimension.deviceIds[0]));
+        } else {
+          conditions.push(inArray(tokenRecords.deviceId, dimension.deviceIds));
+        }
+      }
+      if (dimension.vkNames && dimension.vkNames.length > 0) {
+        if (dimension.vkNames.length === 1) {
+          conditions.push(eq(tokenRecords.agent, dimension.vkNames[0]));
+        } else {
+          conditions.push(inArray(tokenRecords.agent, dimension.vkNames));
+        }
+      }
+
       const startDate = searchParams.get("startDate");
       if (startDate) conditions.push(gte(tokenRecords.createdAt, new Date(startDate)));
 
@@ -161,7 +193,9 @@ export const GET = withAuth(async (request: NextRequest) => {
           ttftMs: tokenRecords.ttftMs,
           status: tokenRecords.status,
           requestModel: tokenRecords.requestModel,
+          endpointKind: tokenRecords.endpointKind,
           sessionId: tokenRecords.sessionId,
+          deviceId: tokenRecords.deviceId,
           createdAt: tokenRecords.createdAt,
         })
         .from(tokenRecords)
@@ -169,6 +203,20 @@ export const GET = withAuth(async (request: NextRequest) => {
         .limit(limit)
         .offset(offset);
       const rawData = whereClause ? await query.where(whereClause) : await query;
+      // relay 设备展示名：device 被删后 token_records.device_id 置 NULL（历史保留）
+      const deviceIds = [
+        ...new Set(rawData.map((r: any) => r.deviceId).filter((id: any): id is number => typeof id === "number")),
+      ];
+      const deviceNames = new Map<number, string>();
+      if (deviceIds.length > 0) {
+        const rows = await db
+          .select({ id: devicesTable.id, name: devicesTable.name, fingerprint: devicesTable.fingerprint })
+          .from(devicesTable)
+          .where(inArray(devicesTable.id, deviceIds));
+        for (const row of rows as any[]) {
+          deviceNames.set(row.id, row.name ?? row.fingerprint.slice(0, 8));
+        }
+      }
       const data = rawData.map((record: any) => ({
         id: record.id,
         model: record.model,
@@ -183,7 +231,10 @@ export const GET = withAuth(async (request: NextRequest) => {
         ttftMs: record.ttftMs,
         status: record.status,
         requestModel: record.requestModel,
+        endpointKind: record.endpointKind ?? null,
         sessionId: record.sessionId,
+        deviceId: record.deviceId ?? null,
+        deviceName: record.deviceId ? (deviceNames.get(record.deviceId) ?? null) : null,
         createdAt: record.createdAt,
         providerName: record.provider
           ? anonymizeProvider(record.provider, [], groups)
@@ -211,7 +262,7 @@ export const GET = withAuth(async (request: NextRequest) => {
         },
       });
     } catch (error) {
-      if (error instanceof FilterParamError) {
+      if (error instanceof FilterParamError || error instanceof DimensionFilterError) {
         return NextResponse.json(
           { success: false, error: error.message },
           { status: 400 }
