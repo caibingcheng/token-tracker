@@ -2,11 +2,16 @@
 // 可被 node --test 直接测（见 test/core.test.js）。
 "use strict";
 
-const { t } = require("./renderer/i18n");
-
 const DEFAULT_PORT = 11333;
 // 桌面壳只监听回环（不提供切非回环的开关；将来要局域网直连再加）
 const LOOPBACK_HOST = "127.0.0.1";
+const THEME_PREFERENCES = ["system", "light", "dark"];
+
+/** 主题偏好只有 system / light / dark，非法值回落 system */
+function normalizeThemePreference(value) {
+  const v = String(value == null ? "" : value).trim().toLowerCase();
+  return THEME_PREFERENCES.indexOf(v) >= 0 ? v : "system";
+}
 
 function isLoopbackHost(host) {
   const h = String(host || "").trim().toLowerCase();
@@ -39,13 +44,11 @@ function normalizeConfig(raw) {
     throw configError("Port must be an integer between 1 and 65535", "err.port");
   }
   const deviceName = String(src.deviceName || "").trim() || "relay-desktop";
-  const vk = String(src.vk || "").trim();
   return {
     centerUrl: parsed.origin + parsed.pathname.replace(/\/+$/, ""),
     deviceName,
     port,
     hostname: LOOPBACK_HOST,
-    vk,
   };
 }
 
@@ -84,7 +87,6 @@ function statusBaseUrl(cfg) {
  * 构造 relay 子进程 env：
  * - 只透传运行所需的最小集合（其余继承的 env 里可能有中心专用变量）
  * - 中心专用变量必须剥掉，否则 relay 的启动自检会拒绝启动
- * - vk 不走 env（/proc/PID/environ 可读），由调用方经 IPC 注入
  */
 function relayEnv(cfg, paths, inheritedEnv) {
   const env = { ...(inheritedEnv || process.env) };
@@ -93,7 +95,6 @@ function relayEnv(cfg, paths, inheritedEnv) {
     "ADMIN_API_KEY",
     "LOCAL_ADMIN_BYPASS",
     "GATEWAY_SECRET",
-    "RELAY_VK",
   ]) {
     delete env[name];
   }
@@ -131,34 +132,11 @@ function autostartDesktopEntry(execPath, args) {
   ].join("\n");
 }
 
-/**
- * 「Copy For Agent」的粘贴文本：BYOK 配置（base url + key）+ 取模型 / 测试请求的办法。
- * cfg 是 normalizeConfig 后的配置（vk 明文只在主进程内存里，不进 renderer）。
- */
-function agentInstructions(cfg, locale) {
-  const url = baseUrl(cfg);
-  // 没配 vk 时命令里的 key 用占位符（客户端得自带中心建的 vk）
-  const key = cfg.vk || "<your-key>";
-  return [
-    t(locale, "agent.header"),
-    "",
-    t(locale, "agent.baseUrlOpenAI", { url }),
-    t(locale, "agent.baseUrlRoot", { url }),
-    cfg.vk ? t(locale, "agent.keyConfigured", { key: cfg.vk }) : t(locale, "agent.keyNone"),
-    "",
-    t(locale, "agent.modelsTitle"),
-    `  ${t(locale, "agent.modelsCmd", { url, key })}`,
-    "",
-    t(locale, "agent.chatTitle"),
-    `  ${t(locale, "agent.chatCmd", { url, key })}`,
-    "",
-    t(locale, "agent.checkNote"),
-  ].join("\n");
-}
-
 module.exports = {
   DEFAULT_PORT,
   LOOPBACK_HOST,
+  THEME_PREFERENCES,
+  normalizeThemePreference,
   isLoopbackHost,
   normalizeConfig,
   isPrivateCenterHost,
@@ -166,5 +144,4 @@ module.exports = {
   statusBaseUrl,
   relayEnv,
   autostartDesktopEntry,
-  agentInstructions,
 };

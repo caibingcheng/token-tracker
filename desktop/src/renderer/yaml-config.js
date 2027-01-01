@@ -7,8 +7,9 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
-  const ALLOWED_KEYS = ["centerUrl", "deviceName", "port", "vk", "locale", "autostart"];
+  const ALLOWED_KEYS = ["centerUrl", "deviceName", "port", "locale", "theme", "autostart"];
   const LOCALES = ["auto", "en", "zh"];
+  const THEMES = ["system", "light", "dark"];
   const TRUE_VALUES = ["true", "yes", "on", "1"];
   const FALSE_VALUES = ["false", "no", "off", "0"];
 
@@ -53,6 +54,12 @@
         patch.locale = pref;
         continue;
       }
+      if (key === "theme") {
+        const pref = value.toLowerCase();
+        if (THEMES.indexOf(pref) < 0) return fail("err.yaml.badTheme", { value });
+        patch.theme = pref;
+        continue;
+      }
       if (key === "autostart") {
         const flag = value.toLowerCase();
         if (TRUE_VALUES.indexOf(flag) >= 0) {
@@ -71,8 +78,8 @@
   }
 
   /**
-   * 把当前配置渲染成可编辑/可分享的 YAML（不含 vk 明文：renderer 拿不到，要换请手填）。
-   * cfg: { centerUrl, deviceName, port, locale, autostart }
+   * 把当前配置渲染成可编辑/可分享的 YAML。
+   * cfg: { centerUrl, deviceName, port, locale, theme, autostart }
    */
   function formatYamlConfig(cfg) {
     const src = cfg && typeof cfg === "object" ? cfg : {};
@@ -82,8 +89,8 @@
       `deviceName: ${src.deviceName || "relay-desktop"}`,
       `port: ${Number.isInteger(src.port) ? src.port : 11333}`,
       `locale: ${src.locale || "auto"}`,
+      `theme: ${src.theme || "system"}`,
       `autostart: ${src.autostart === true ? "true" : "false"}`,
-      "# vk: vk-xxxx  # 不显示已保存的 key；填了就会替换，填 vk: \"\" 表示清空",
     ];
     return lines.join("\n") + "\n";
   }

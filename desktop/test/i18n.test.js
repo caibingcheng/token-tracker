@@ -39,10 +39,10 @@ test("t：取文案 + {var} 替换 + 缺 key 回落英文/原 key", () => {
   assert.equal(t("en", "btn.save"), "Save");
   assert.equal(t("zh", "btn.save"), "保存");
   assert.equal(t("zh", "state.running", { pid: 42 }), "运行中（pid 42）");
-  assert.equal(t("en", "pair.pairedAs", { name: "desk" }), 'paired as "desk"');
+  assert.equal(t("en", "pair.error", { detail: "x" }), "pairing error: x");
   assert.equal(t("zh", "no.such.key"), "no.such.key");
   // 缺变量时保留 {name} 占位，不吐 undefined
-  assert.equal(t("zh", "pair.pairedAs", {}), '已配对："{name}"');
+  assert.equal(t("zh", "pair.error", {}), "配对失败：{detail}");
 });
 
 test("字典完整性：en/zh key 集合一致，值非空", () => {

@@ -3,10 +3,8 @@
 // 只包 relay（不包含中心）：Windows 出 nsis，Linux 出 deb。
 //
 // 安全约定：
-// - 虚拟 key 只在内存里，经 IPC（child.send）交给 relay，不写 env/命令行，落盘只有
-//   safeStorage 密文（Windows DPAPI / Linux libsecret）；钥匙串不可用时才回退 0600 明文并在
-//   UI 里显式警告。
-// - relay 的 device token / X25519 私钥仍归 relay 自己写 relay.state.json（0600），
+// - 桌面壳不持有虚拟 key：不落盘、不进 env/命令行，也不注入子进程；客户端自己带中心建的 key。
+// - relay 的 device token / X25519 私钥归 relay 自己写 relay.state.json（0600），
 //   目录在 Electron userData 下（Windows %APPDATA% 按用户 ACL 隔离）。
 "use strict";
 
@@ -19,8 +17,8 @@ const {
   ipcMain,
   clipboard,
   dialog,
-  safeStorage,
   shell,
+  nativeTheme,
 } = require("electron");
 const { fork } = require("node:child_process");
 const fs = require("node:fs");
@@ -28,12 +26,12 @@ const path = require("node:path");
 const http = require("node:http");
 const {
   DEFAULT_PORT,
+  normalizeThemePreference,
   normalizeConfig,
   baseUrl,
   statusBaseUrl,
   relayEnv,
   autostartDesktopEntry,
-  agentInstructions,
 } = require("./core");
 const {
   normalizeLocalePreference,
@@ -55,7 +53,6 @@ let child = null;
 let lastExit = null;
 let logLines = [];
 let quitting = false;
-let encryptionAvailable = false;
 // 语言：pref 是用户偏好（auto/en/zh），locale 是生效值（en/zh）
 let localePref = "auto";
 let locale = "en";
@@ -67,8 +64,7 @@ function applyLocalePreference(pref) {
 }
 
 // ---- 配置 ----
-// 落盘形状：{ centerUrl, deviceName, port, locale, vkSealed | vk }（旧版本的 allowNonLoopback 字段忽略）
-// vkSealed 是 safeStorage 密文（base64）；vk 明文只在钥匙串不可用时出现（文件 0600）。
+// 落盘形状：{ centerUrl, deviceName, port, locale }（旧字段 allowNonLoopback / vk / vkSealed 忽略）
 function readRawConfig() {
   try {
     const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE(), "utf8"));
@@ -78,48 +74,9 @@ function readRawConfig() {
   }
 }
 
-async function loadConfig() {
-  const raw = readRawConfig();
-  let vk = "";
-  if (typeof raw.vkSealed === "string" && raw.vkSealed !== "") {
-    try {
-      if (encryptionAvailable) {
-        const dec = await safeStorage.decryptStringAsync(Buffer.from(raw.vkSealed, "base64"));
-        vk = dec.result;
-      }
-    } catch {
-      vk = "";
-    }
-  } else if (typeof raw.vk === "string") {
-    vk = raw.vk;
-  }
-  return {
-    centerUrl: typeof raw.centerUrl === "string" ? raw.centerUrl : "",
-    deviceName: typeof raw.deviceName === "string" && raw.deviceName.trim() ? raw.deviceName : "relay-desktop",
-    port: Number.isInteger(raw.port) ? raw.port : DEFAULT_PORT,
-    vk,
-  };
-}
-
-async function saveConfig(cfg) {
-  const out = {
-    centerUrl: cfg.centerUrl,
-    deviceName: cfg.deviceName,
-    port: cfg.port,
-  };
-  // config:save 只写连接/凭证字段，语言偏好别丢
-  const localePref = readRawConfig().locale;
-  if (localePref !== undefined) out.locale = localePref;
-  if (cfg.vk) {
-    if (encryptionAvailable) {
-      const sealed = await safeStorage.encryptStringAsync(cfg.vk);
-      out.vkSealed = sealed.toString("base64");
-    } else {
-      out.vk = cfg.vk; // 钥匙串不可用：回退 0600 明文 + UI 警告
-    }
-  }
+function writeRawConfig(raw) {
   fs.mkdirSync(path.dirname(CONFIG_FILE()), { recursive: true });
-  fs.writeFileSync(CONFIG_FILE(), JSON.stringify(out, null, 2), { mode: 0o600 });
+  fs.writeFileSync(CONFIG_FILE(), JSON.stringify(raw, null, 2), { mode: 0o600 });
   try {
     fs.chmodSync(CONFIG_FILE(), 0o600);
   } catch {
@@ -127,16 +84,50 @@ async function saveConfig(cfg) {
   }
 }
 
-// 只读元信息（不解 vk 密文）：state:get / 托盘菜单每次轮询都跑，不应把明文 vk 拉进内存
+// 旧版本可能在 config.json 存过虚拟 key（vkSealed / vk）：功能已移除，启动时抹掉
+function purgeLegacyVkFields() {
+  const raw = readRawConfig();
+  if (raw.vk === undefined && raw.vkSealed === undefined) return;
+  delete raw.vk;
+  delete raw.vkSealed;
+  writeRawConfig(raw);
+}
+
+function loadConfig() {
+  const raw = readRawConfig();
+  return {
+    centerUrl: typeof raw.centerUrl === "string" ? raw.centerUrl : "",
+    deviceName: typeof raw.deviceName === "string" && raw.deviceName.trim() ? raw.deviceName : "relay-desktop",
+    port: Number.isInteger(raw.port) ? raw.port : DEFAULT_PORT,
+  };
+}
+
+function saveConfig(cfg) {
+  // config:save 只写连接字段，语言/主题偏好别丢
+  const raw = readRawConfig();
+  writeRawConfig({
+    centerUrl: cfg.centerUrl,
+    deviceName: cfg.deviceName,
+    port: cfg.port,
+    ...(raw.locale !== undefined ? { locale: raw.locale } : {}),
+    ...(raw.theme !== undefined ? { theme: raw.theme } : {}),
+  });
+}
+
+// 窗口底色：按主题偏好解析（system 跟随系统暗色），避免加载前闪一帧白/黑
+function resolveWindowBackground() {
+  const pref = normalizeThemePreference(readRawConfig().theme);
+  const dark = pref === "dark" || (pref === "system" && nativeTheme.shouldUseDarkColors);
+  return dark ? "#111827" : "#f9fafb";
+}
+
+// 只读元信息：state:get / 托盘菜单每次轮询都跑
 function readMeta() {
   const raw = readRawConfig();
   return {
     centerUrl: typeof raw.centerUrl === "string" ? raw.centerUrl : "",
     deviceName: typeof raw.deviceName === "string" && raw.deviceName.trim() ? raw.deviceName : "relay-desktop",
     port: Number.isInteger(raw.port) ? raw.port : DEFAULT_PORT,
-    hasVk:
-      (typeof raw.vkSealed === "string" && raw.vkSealed !== "") ||
-      (typeof raw.vk === "string" && raw.vk !== ""),
   };
 }
 
@@ -202,10 +193,6 @@ async function startRelay() {
     lastExit = { code, signal, at: Date.now() };
     void refreshTray();
   });
-  // vk 经 IPC 下发（子进程 ready 前 send 会被 Node 缓冲到 channel 建立）
-  if (cfg.vk) {
-    proc.send({ type: "relay-config", vk: cfg.vk });
-  }
   void refreshTray();
 }
 
@@ -351,14 +338,16 @@ async function buildState() {
           // pending 是 relay 对「未配对且有 code」的权威判定；code 已用完（paired/expired）时为 false
           pending: pair.pending === true,
           code: pair.code ?? null,
-          deviceName: pair.deviceName ?? null,
+          fingerprint: pair.fingerprint ?? null,
           lastPlanOutcome: pair.lastPlanOutcome ?? null,
           errorDetail: pair.errorDetail ?? null,
+          latency: pair.latency ?? null,
+          build: pair.build ?? null,
         }
       : null,
     lastExit,
-    encryptionAvailable,
     locale: { preference: localePref, effective: locale },
+    theme: normalizeThemePreference(readRawConfig().theme),
     autostart: getAutostart(),
     logs: logLines.slice(-20),
     appVersion: app.getVersion(),
@@ -423,10 +412,11 @@ function showSettings() {
   }
   win = new BrowserWindow({
     width: 760,
-    height: 820,
+    height: 720,
     minWidth: 520,
-    minHeight: 520,
+    minHeight: 420,
     title: "Token Tracker Relay",
+    backgroundColor: resolveWindowBackground(),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -452,11 +442,9 @@ ipcMain.handle("state:get", () => buildState());
 
 ipcMain.handle("config:save", async (_event, payload) => {
   const previous = await loadConfig();
-  // payload.vk 缺省 = 保持现有值（renderer 拿不到明文，不可能回显）
-  const merged = { ...payload, vk: payload && payload.vk !== undefined ? payload.vk : previous.vk };
   let cfg;
   try {
-    cfg = normalizeConfig(merged);
+    cfg = normalizeConfig(payload);
   } catch (err) {
     return { ok: false, error: err.message, errorCode: err.code ?? null };
   }
@@ -465,9 +453,11 @@ ipcMain.handle("config:save", async (_event, payload) => {
     previous.deviceName !== cfg.deviceName ||
     previous.port !== cfg.port;
   await saveConfig(cfg);
-  if (child || (configChanged && cfg.centerUrl)) {
-    await restartRelay();
-  } else if (cfg.centerUrl) {
+  // 只有连接字段真的变了才重启 relay；什么都没改再点保存是 no-op（不会踢掉在途请求 / 重连）
+  if (configChanged) {
+    if (child) await restartRelay();
+    else if (cfg.centerUrl) await startRelay();
+  } else if (!child && cfg.centerUrl) {
     await startRelay();
   }
   void refreshTray();
@@ -500,15 +490,6 @@ ipcMain.handle("relay:copyUrl", async () => {
   return { ok: true };
 });
 
-// 「Copy For Agent」：组装好的接入说明（base url + 该填的 key）写剪贴板。
-// vk 明文只在主进程内存里拼文本，不回传 renderer。
-ipcMain.handle("relay:copyAgent", async () => {
-  const cfg = await safeNormalizedConfig();
-  if (!cfg) return { ok: false };
-  clipboard.writeText(agentInstructions(cfg, locale));
-  return { ok: true };
-});
-
 // 配对码只在未配对时存在：直接问 relay 的 /pair/status，不复用 renderer 手里的旧值
 ipcMain.handle("relay:copyPairCode", async () => {
   const cfg = await safeNormalizedConfig();
@@ -529,14 +510,16 @@ ipcMain.handle("locale:set", async (_event, pref) => {
   applyLocalePreference(pref);
   const raw = readRawConfig();
   raw.locale = localePref;
-  fs.mkdirSync(path.dirname(CONFIG_FILE()), { recursive: true });
-  fs.writeFileSync(CONFIG_FILE(), JSON.stringify(raw, null, 2), { mode: 0o600 });
-  try {
-    fs.chmodSync(CONFIG_FILE(), 0o600);
-  } catch {
-    // Windows 上靠目录 ACL
-  }
+  writeRawConfig(raw);
   void refreshTray();
+  return buildState();
+});
+
+// 主题偏好（system / light / dark）：同样不走 config:save，避免白白重启 relay
+ipcMain.handle("theme:set", async (_event, pref) => {
+  const raw = readRawConfig();
+  raw.theme = normalizeThemePreference(pref);
+  writeRawConfig(raw);
   return buildState();
 });
 
@@ -562,11 +545,7 @@ if (!gotLock) {
     }
   });
   app.whenReady().then(async () => {
-    try {
-      encryptionAvailable = await safeStorage.isAsyncEncryptionAvailable();
-    } catch {
-      encryptionAvailable = false;
-    }
+    purgeLegacyVkFields();
     createTray();
     const meta = readMeta();
     applyLocalePreference(readRawConfig().locale);

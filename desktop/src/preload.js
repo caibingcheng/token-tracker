@@ -11,9 +11,9 @@ contextBridge.exposeInMainWorld("relayDesktop", {
   restart: () => ipcRenderer.invoke("relay:restart"),
   reauth: () => ipcRenderer.invoke("relay:reauth"),
   copyUrl: () => ipcRenderer.invoke("relay:copyUrl"),
-  copyAgent: () => ipcRenderer.invoke("relay:copyAgent"),
   copyPairCode: () => ipcRenderer.invoke("relay:copyPairCode"),
   setAutostart: (enabled) => ipcRenderer.invoke("autostart:set", enabled),
   setLocale: (pref) => ipcRenderer.invoke("locale:set", pref),
+  setTheme: (pref) => ipcRenderer.invoke("theme:set", pref),
   onStateChanged: (cb) => ipcRenderer.on("state:changed", () => cb()),
 });
