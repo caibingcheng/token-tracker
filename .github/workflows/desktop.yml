@@ -81,8 +81,11 @@ jobs:
             package-lock.json
             desktop/package-lock.json
 
-      # 主仓 npm ci 只为 scripts/build-server.mjs 里的 esbuild（不打 next build，不需要 GATEWAY_SECRET）
-      - run: npm ci
+      # 主仓 npm ci 只为 scripts/build-server.mjs 里的 esbuild（不打 next build，不需要 GATEWAY_SECRET）。
+      # --ignore-scripts：跳过 better-sqlite3 的 node-gyp rebuild —— desktop 只构建 relay bundle
+      # （esbuild 平台二进制来自 optionalDependencies，不靠 postinstall），而 windows runner 上
+      # node-gyp 找不到可用 VS，不跳过会直接失败
+      - run: npm ci --ignore-scripts
 
       # desktop 是独立子包（electron + electron-builder），自己的 lock
       - run: npm ci
@@ -113,7 +116,8 @@ jobs:
           path: ${{ matrix.files }}
           if-no-files-found: error
 
-      # 推 tag 自动建 Release 并挂产物（正式版 vX.Y.Z 公开，vX.Y.Z-<prerelease> 标 prerelease）。
+      # 挂产物到该 tag 的 Release。仓库开了「Release 不可变」：已发布（非 draft）的 Release
+      # 不能再上传 asset（HTTP 422），所以这里建的是 **draft**，由下面的 publish job 统一发布。
       # 两个 matrix runner 并发 create 时只有一个成功，另一个吞掉失败后继续 upload；
       # 重复跑 --clobber 覆盖同名文件。tag 分支约束已由上面的 Verify tag ancestry 保证。
       - name: Attach installer to release
@@ -125,12 +129,28 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
+          gh release view "$TAG" > /dev/null 2>&1 \
+            || gh release create "$TAG" --draft --title "$TAG" \
+                 --notes "Desktop relay installers: Windows .exe (nsis), Linux .deb." \
+            || true
+          gh release upload "$TAG" ${{ matrix.files }} --clobber
+
+  # 两个 runner 都上传完才取消 draft：正式版公开，vX.Y.Z-<prerelease> 标 prerelease
+  publish:
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
           case "$TAG" in
             *-*) PRE="--prerelease" ;;
             *)   PRE="" ;;
           esac
-          gh release view "$TAG" > /dev/null 2>&1 \
-            || gh release create "$TAG" --title "$TAG" $PRE \
-                 --notes "Desktop relay installers: Windows .exe (nsis), Linux .deb." \
-            || true
-          gh release upload "$TAG" ${{ matrix.files }} --clobber
+          gh release edit "$TAG" --draft=false $PRE
