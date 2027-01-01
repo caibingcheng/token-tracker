@@ -52,27 +52,6 @@ function normalizeConfig(raw) {
   };
 }
 
-/** 中心的 host 是否在环回/内网（字面私网 IP、localhost、*.local）。域名不做 DNS 解析。 */
-function isPrivateCenterHost(host) {
-  const h = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
-  if (!h) return false;
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true;
-  if (h === "::1" || h.startsWith("fe80:") || /^f[cd]/.test(h)) return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (!v4) return false;
-  const a = Number(v4[1]);
-  const b = Number(v4[2]);
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127)
-  );
-}
-
 /** relay 的客户端 base URL（复制给外部用；监听 0.0.0.0 时本机仍走回环） */
 function baseUrl(cfg) {
   return `http://${LOOPBACK_HOST}:${cfg.port}`;
@@ -83,20 +62,46 @@ function statusBaseUrl(cfg) {
   return `http://${isLoopbackHost(cfg.hostname) ? cfg.hostname : LOOPBACK_HOST}:${cfg.port}`;
 }
 
+// 透传给 relay 子进程的 env 白名单（按需扩展）：只放跑起来必需的系统/运行时变量，
+// 其余一概不继承 —— 父进程环境里可能有用户的其他凭证（GH_TOKEN、云厂商 key 等），
+// 中心专用变量（SQLITE_DATABASE_PATH / ADMIN_API_KEY / LOCAL_ADMIN_BYPASS / GATEWAY_SECRET）
+// 也因此在构造阶段就不在集合里（relay 启动自检会拒绝这些）。
+const RELAY_ENV_ALLOWLIST = [
+  "PATH",
+  "HOME",
+  "USERPROFILE",
+  "APPDATA",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "SystemRoot",
+  "SYSTEMROOT",
+  "windir",
+  "ComSpec",
+  "LANG",
+  "LC_ALL",
+  "TZ",
+  // Node 运行时开关与证书（企业自签 CA 场景）
+  "NODE_OPTIONS",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  // relay 自己读的开关（见 src/relay/main.ts：body 上限、私网上游/内网中心）
+  "GATEWAY_MAX_BODY_MB",
+  "ALLOW_PRIVATE_UPSTREAMS",
+];
+
 /**
  * 构造 relay 子进程 env：
- * - 只透传运行所需的最小集合（其余继承的 env 里可能有中心专用变量）
+ * - 只按白名单透传运行所需的最小集合（其余继承的 env 里有用户的其他凭证）
  * - 中心专用变量必须剥掉，否则 relay 的启动自检会拒绝启动
  */
 function relayEnv(cfg, paths, inheritedEnv) {
-  const env = { ...(inheritedEnv || process.env) };
-  for (const name of [
-    "SQLITE_DATABASE_PATH",
-    "ADMIN_API_KEY",
-    "LOCAL_ADMIN_BYPASS",
-    "GATEWAY_SECRET",
-  ]) {
-    delete env[name];
+  const source = inheritedEnv || process.env;
+  const env = {};
+  for (const name of RELAY_ENV_ALLOWLIST) {
+    if (source[name] !== undefined) env[name] = source[name];
   }
   env.CENTER_URL = cfg.centerUrl;
   env.HOSTNAME = cfg.hostname;
@@ -104,14 +109,9 @@ function relayEnv(cfg, paths, inheritedEnv) {
   env.RELAY_STATE_PATH = paths.statePath;
   env.RELAY_DEVICE_NAME = cfg.deviceName;
   env.RELAY_PAIR_PAGE = "local";
-  const allowPrivate = inheritedEnv ? inheritedEnv.ALLOW_PRIVATE_UPSTREAMS : process.env.ALLOW_PRIVATE_UPSTREAMS;
-  if (allowPrivate) {
-    env.ALLOW_PRIVATE_UPSTREAMS = allowPrivate;
-  } else if (isPrivateCenterHost(new URL(cfg.centerUrl).hostname)) {
-    // 中心在环回/内网（含明文 http）：relay 的启动自检与出站守卫都要这个开关，
-    // 否则 CENTER_URL 填 http://192.168.x.x:3000 会直接拒启动。公网 host 仍必须 https。
-    env.ALLOW_PRIVATE_UPSTREAMS = "true";
-  }
+  // 内网中心（http://192.168.1.10:3000 之类）不再需要 ALLOW_PRIVATE_UPSTREAMS：
+  // relay 对 CENTER_URL 自己那一台有中心例外（url-guard 的 isLocalCenterHost），
+  // 这个开关只留给「内网上游/代理」——桌面壳不替用户打开，用户显式设了才透传（白名单里）。
   return env;
 }
 
@@ -134,12 +134,12 @@ function autostartDesktopEntry(execPath, args) {
 
 module.exports = {
   DEFAULT_PORT,
+  RELAY_ENV_ALLOWLIST,
   LOOPBACK_HOST,
   THEME_PREFERENCES,
   normalizeThemePreference,
   isLoopbackHost,
   normalizeConfig,
-  isPrivateCenterHost,
   baseUrl,
   statusBaseUrl,
   relayEnv,

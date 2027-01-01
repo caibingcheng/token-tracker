@@ -6,7 +6,6 @@ const assert = require("node:assert/strict");
 const {
   DEFAULT_PORT,
   isLoopbackHost,
-  isPrivateCenterHost,
   normalizeConfig,
   normalizeThemePreference,
   baseUrl,
@@ -70,6 +69,40 @@ test("relayEnv：剥掉中心专用变量", () => {
   }
 });
 
+test("relayEnv：只按白名单继承 env，父进程其他变量不外带", () => {
+  const cfg = normalizeConfig({ centerUrl: "https://center.example.com" });
+  const env = relayEnv(
+    cfg,
+    { statePath: "/tmp/s.json" },
+    {
+      PATH: "/usr/bin",
+      HOME: "/home/u",
+      GATEWAY_MAX_BODY_MB: "64",
+      NODE_EXTRA_CA_CERTS: "/etc/ssl/corp.pem",
+      GH_TOKEN: "ghp_secret",
+      AWS_SECRET_ACCESS_KEY: "aws",
+      RANDOM_USER_VAR: "x",
+      SQLITE_DATABASE_PATH: "/x.db",
+      GATEWAY_SECRET: "s",
+    }
+  );
+  // 白名单内保留
+  assert.equal(env.PATH, "/usr/bin");
+  assert.equal(env.HOME, "/home/u");
+  assert.equal(env.GATEWAY_MAX_BODY_MB, "64");
+  assert.equal(env.NODE_EXTRA_CA_CERTS, "/etc/ssl/corp.pem");
+  // 白名单外一律不带（含用户其他凭证与中心专用变量）
+  for (const k of [
+    "GH_TOKEN",
+    "AWS_SECRET_ACCESS_KEY",
+    "RANDOM_USER_VAR",
+    "SQLITE_DATABASE_PATH",
+    "GATEWAY_SECRET",
+  ]) {
+    assert.equal(env[k], undefined, `${k} must not be inherited`);
+  }
+});
+
 test("relayEnv：透传 ALLOW_PRIVATE_UPSTREAMS，监听恒为回环", () => {
   const cfg = normalizeConfig({ centerUrl: "https://center.example.com", allowNonLoopback: true });
   const env = relayEnv(cfg, { statePath: "/tmp/s.json" }, { PATH: "/usr/bin", ALLOW_PRIVATE_UPSTREAMS: "true" });
@@ -94,29 +127,11 @@ test("isLoopbackHost", () => {
   assert.equal(isLoopbackHost("192.168.1.4"), false);
 });
 
-test("isPrivateCenterHost：内网/环回认，公网不认", () => {
-  for (const h of [
-    "localhost",
-    "box.local",
-    "127.0.0.1",
-    "10.0.0.5",
-    "172.16.0.9",
-    "192.168.1.10",
-    "100.64.1.2",
-    "::1",
-    "fd00::1",
-  ]) {
-    assert.equal(isPrivateCenterHost(h), true, h);
-  }
-  for (const h of ["8.8.8.8", "example.com", "172.32.0.1", "center.example.com"]) {
-    assert.equal(isPrivateCenterHost(h), false, h);
-  }
-});
-
-test("relayEnv：内网 http 中心自动开 ALLOW_PRIVATE_UPSTREAMS，公网不开", () => {
+test("relayEnv：不替用户打开 ALLOW_PRIVATE_UPSTREAMS（内网中心由 relay 的中心例外处理）", () => {
   const lan = normalizeConfig({ centerUrl: "http://192.168.1.10:3000" });
   const lanEnv = relayEnv(lan, { statePath: "/tmp/s.json" }, { PATH: "/usr/bin" });
-  assert.equal(lanEnv.ALLOW_PRIVATE_UPSTREAMS, "true");
+  assert.equal(lanEnv.ALLOW_PRIVATE_UPSTREAMS, undefined);
+  assert.equal(lanEnv.CENTER_URL, "http://192.168.1.10:3000");
 
   const wan = normalizeConfig({ centerUrl: "https://center.example.com" });
   const wanEnv = relayEnv(wan, { statePath: "/tmp/s.json" }, { PATH: "/usr/bin" });

@@ -169,17 +169,75 @@ export function isLoopbackIp(ip: string): boolean {
 // - HTTP / HTTPS 均允许（个人/家庭部署可自选明文或加密传输）
 // - 字面 IP 不等 DNS，连接时 lookup 拦不到 → 必须在这里同步分类
 // - 例外：ALLOW_PRIVATE_UPSTREAMS=true（内网自建 LLM / 内网代理），
-//   以及 sync 的 loopback（本机/容器内联调，仅 loopback，不包含其他私网）
+//   sync 的 loopback（本机/容器内联调），以及 sync 命中 CENTER_URL 的中心例外
+//   （内网自建中心，只放行中心自己那一台，见 isLocalCenterHost）
 export type OutboundScope = "upstream" | "proxy" | "sync";
+
+// ---- 中心例外（内网自建中心 / 桌面版把中心放 192.168.x.x）----
+// sync scope 除了环回，还放行「CENTER_URL 自己这一台」落在内网 —— 只放行中心，
+// upstream / proxy 与中心之外的内网目标仍需 ALLOW_PRIVATE_UPSTREAMS。
+// 允许的档位：环回、RFC1918、CGNAT、ULA；链路本地（169.254/16 含云元数据、fe80::/10）
+// 与组播/保留段不在内（中心地址不该落在这些段）。
+function isCenterAllowedRange(ip: string): boolean {
+  const normalized = stripIpv6Brackets(ip);
+  const ipType = isIP(normalized);
+  if (ipType === 4) {
+    const [a = 0, b = 0] = normalized.split(".").map(Number);
+    return (
+      a === 127 ||
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  if (ipType === 6) {
+    const lower = normalized.toLowerCase();
+    if (lower === "::1") return true;
+    if (lower.startsWith("fc") || lower.startsWith("fd")) return true;
+    const groups = expandIpv6(lower);
+    const embedded = groups ? extractEmbeddedIpv4(groups) : null;
+    if (embedded) return isCenterAllowedRange(embedded);
+    return false;
+  }
+  return false;
+}
+
+/** host 是「本地/内网形态」：环回名、*.localhost、*.local，或字面环回/私网 IP（不含链路本地/元数据） */
+export function isLocalHostForm(host: string): boolean {
+  const h = stripIpv6Brackets(host).toLowerCase();
+  if (!h) return false;
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true;
+  if (isLoopbackHost(h)) return true;
+  return isCenterAllowedRange(h);
+}
+
+/** 该 host 是否就是 CENTER_URL 的 host（中心例外只对这一处生效） */
+export function isConfiguredCenterHost(host: string): boolean {
+  const raw = process.env.CENTER_URL;
+  if (!raw) return false;
+  try {
+    const centerHost = stripIpv6Brackets(new URL(raw).hostname).toLowerCase();
+    return !!centerHost && centerHost === stripIpv6Brackets(host).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/** 中心例外命中：目标是 CENTER_URL 且 CENTER_URL 本身是本地/内网形态 */
+export function isLocalCenterHost(host: string): boolean {
+  return isConfiguredCenterHost(host) && isLocalHostForm(host);
+}
 
 export const OUTBOUND_BLOCKED_ADDRESS_MESSAGE =
   "outbound target must not be a private/loopback/link-local/metadata address " +
   "(set ALLOW_PRIVATE_UPSTREAMS=true to allow internal targets)";
 
-// 字面私网/环回/元数据 IP 是否可用：sync 的 loopback 例外 or 全局逃生开关
+// 字面私网/环回/元数据 IP 是否可用：全局逃生开关 or sync 的环回/中心例外
 function blockedAddressAllowedFor(scope: OutboundScope, host: string): boolean {
   if (privateUpstreamsAllowed()) return true;
-  return scope === "sync" && isLoopbackHost(host);
+  if (scope !== "sync") return false;
+  return isLoopbackHost(host) || isLocalCenterHost(host);
 }
 
 // 统一出站 URL 校验（运行时）：outboundFetch / getOutboundDispatcher / sync 推送前调用。

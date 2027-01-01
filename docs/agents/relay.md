@@ -58,13 +58,13 @@ npm run seed:fake-upstream         # 把这些上游写进中心（幂等；--wi
 
 | env | 必填 | 说明 |
 |---|---|---|
-| `CENTER_URL` | ✅ | 中心地址。非环回主机必须 https（除非 `ALLOW_PRIVATE_UPSTREAMS=true`），启动自检 fail-closed |
+| `CENTER_URL` | ✅ | 中心地址。环回与本地/内网形态主机（`localhost` / `*.localhost` / `*.local` / 字面 RFC1918·CGNAT·ULA·环回 IP）可明文 http，其他主机必须 https（除非 `ALLOW_PRIVATE_UPSTREAMS=true`），启动自检 fail-closed |
 | `PORT` / `HOSTNAME` | — | 默认 `3000` / `127.0.0.1`（CLI 个人设备默认只听回环；Docker 镜像显式 `ENV HOSTNAME=0.0.0.0`，不受影响）。局域网使用时改 HOSTNAME |
 | `GATEWAY_MAX_BODY_MB` | — | 默认 32，**允许比中心大**（body 不经中心）。启动后首次 plan 会按中心 `policy.centerMaxBodyMb` 打一行 warn/info |
 | `RELAY_PAIR_PAGE` | — | `local`（默认：仅环回/私网来源可访问 `/pair`）\| `off`（只用 stdout）\| `on`（全部来源，需自知风险） |
 | `RELAY_DEVICE_NAME` | — | 展示名，默认 `relay`（hostname 常含个人信息，故不默认用 hostname）。**只在首次配对时上报给中心**；之后中心改名以中心为准（plan 响应 `device.name` 下发，relay 只存内存） |
 | `RELAY_STATE_PATH` | — | 解析优先级：env > **存量 `./data/relay.state.json`**（存在则沿用）> OS 用户配置目录 `~/.config/token-tracker-relay/`（Windows `%APPDATA%\token-tracker-relay\`；CLI 场景状态不跟 cwd 走）。**relay 镜像已 `ENV RELAY_STATE_PATH=/app/data/relay.state.json`**：容器里不设也落挂载点，只有挂载点不是 `/app/data` 时才需要覆盖 |
-| `ALLOW_PRIVATE_UPSTREAMS` | — | 允许私网/环回上游与明文 http 中心（内网自建部署） |
+| `ALLOW_PRIVATE_UPSTREAMS` | — | 允许**内网上游/内网代理**（内网自建 LLM 逃生开关）。内网中心**不需要**它：`CENTER_URL` 自己那一台由 sync 的中心例外放行（`url-guard.ts` 的 `isLocalCenterHost`，只放行中心且不含链路本地/元数据段） |
 
 ### Docker 卷与属主
 
@@ -98,9 +98,9 @@ RELAY_STATE_PATH / RELAY_DEVICE_NAME / RELAY_PAIR_PAGE / ALLOW_PRIVATE_UPSTREAMS
 
 | 能力 | 实现 |
 |---|---|
-| 子进程 | `fork(relay.js)`（Electron 下自动 `ELECTRON_RUN_AS_NODE`），env 只传 `CENTER_URL` / `HOSTNAME=127.0.0.1` / `PORT`（默认 **11333**）/ `RELAY_STATE_PATH`（userData）/ `RELAY_DEVICE_NAME` / `RELAY_PAIR_PAGE=local`；中心专用 env 由 `desktop/src/core.js` 的 `relayEnv()` 剥掉 |
+| 子进程 | `fork(relay.js)`（Electron 下自动 `ELECTRON_RUN_AS_NODE`），env 按 `desktop/src/core.js` 的 `RELAY_ENV_ALLOWLIST` 白名单继承（PATH/HOME/TEMP/SystemRoot/Node 证书与 `GATEWAY_MAX_BODY_MB` 等），再补 `CENTER_URL` / `HOSTNAME=127.0.0.1` / `PORT`（默认 **11333**）/ `RELAY_STATE_PATH`（userData）/ `RELAY_DEVICE_NAME` / `RELAY_PAIR_PAGE=local`；父进程其他变量（用户凭证）与中心专用 env 一概不外带 |
 | 监听地址 | 桌面壳**只监听回环**，不提供切非回环的开关；`normalizeConfig()` 忽略旧 `config.json` 里的 `allowNonLoopback`（升级即收敛回 `127.0.0.1`） |
-| 内网 http 中心 | `CENTER_URL` 的 host 是环回/内网字面量（`localhost` / `*.local` / `127.x` / `10.x` / `172.16-31.x` / `192.168.x` / `100.64-127.x` / `::1` / `fc|fd` / `fe80:`）时，`relayEnv()` 自动设 `ALLOW_PRIVATE_UPSTREAMS=true`——relay 的启动自检（`assertRelayEnv`）与出站守卫（`scope: sync`）都要它才放行内网 http 中心；公网 host 的明文 http 仍被拒。副作用：同一开关也允许内网 upstream。域名中心需自行设 env |
+| 内网 http 中心 | 桌面壳**不替用户打开 `ALLOW_PRIVATE_UPSTREAMS`**（它只留给内网上游/代理）。内网中心由 relay 的「中心例外」放行：`CENTER_URL` 的 host 是环回/本地/内网形态（`localhost` / `*.localhost` / `*.local` / 字面 `127.x` / `10.x` / `172.16-31.x` / `192.168.x` / `100.64-127.x` / `::1` / `fc|fd`）时，`assertRelayEnv` 允许明文 http，且 `scope: sync`（plan / report / pair）只放行中心自己那台（`url-guard.ts` 的 `isLocalCenterHost` + `outbound-guard` 的 `allowCenterHost`）。链接本地/元数据段（`169.254/16`、`fe80::/10`）即使写成 `CENTER_URL` 也不放行；其他内网目标与 upstream/proxy 仍需逃生开关 |
 | 停止 | 先 IPC `{type:"relay-shutdown"}` 让 relay 自己关服务器（`src/relay/main.ts`），3s 未退才 `proc.kill()`——Windows 上 `SIGTERM` 是 `TerminateProcess` 硬杀 |
 | Reauth | 清掉 `relay.state.json` 的 `deviceToken` / `pairedAt`（fingerprint / 私钥保留）后重启 → 中心按 reauth 复用同一设备行 |
 | 配对码 / 状态 | 轮询本机 `GET /pair/status`（与 `/pair` 页同一份 `pairView()`）；未配对时设置页把 code 大字摆出来 + `Copy code`（IPC `relay:copyPairCode` 再问一次 `/pair/status`，拿不到就报 No pending pair code）；relay 日志 tail 进设置页 |
@@ -108,6 +108,7 @@ RELAY_STATE_PATH / RELAY_DEVICE_NAME / RELAY_PAIR_PAGE / ALLOW_PRIVATE_UPSTREAMS
 | 配置存储 | `userData/config.json`（0600）：只有 `centerUrl` / `deviceName` / `port` / `locale` / `theme`，不含任何凭证；旧版本存过的 `vk` / `vkSealed` 启动时自动抹掉。`config:save` 只有在 `centerUrl`/`deviceName`/`port` 真正变化时才重启 relay（重复点保存是 no-op；relay 没在跑才补启动） |
 | pair token / 私钥 | 仍由 relay 写 `userData/relay.state.json`（0600；Windows 靠 `%APPDATA%` 用户 ACL，Linux 靠 0700 目录） |
 | 窗口行为 | 关窗只隐藏、托盘常驻；托盘 Quit 才停 relay 并退出（单实例锁） |
+| 日志权限 | `userData/relay.log`（含 `.1`/`.2` 轮转，每份 1MB）在非 Windows 上 0600（写入用 `mode: 0o600`，启动时 `hardenLogFilePerms()` 收紧存量文件）——日志里有 relay 打印的 8 位配对码 |
 | 客户端凭证 | 桌面壳**不持有也不注入任何虚拟 key**：客户端请求自己带中心建的 key（header），relay 只做透传；缺 key 回 401 |
 | YAML 配置 tab | 设置页两个 tab（界面配置 / YAML），共用底部 Save。YAML 解析在 `desktop/src/renderer/yaml-config.js`（UMD 极简解析：单层 `key: value`、忽略空行/`#` 注释/引号，只允许 `centerUrl`/`deviceName`/`port`/`locale`/`theme`/`autostart`；`autostart` 收 true/false/yes/no/on/off/1/0，`theme` 收 system/light/dark）。**替换原则**：只把出现过的字段合到当前已保存配置上，没写的保持现状。Save 先本地校验（语法/未知字段/port/locale/boolean），过了再走 `config:save`（主进程 `normalizeConfig` 又验一次，失败停留 YAML 并提示），成功才写盘、回 UI tab 并刷新表单。`autostart` 不进 `config.json`，走 `autostart:set`（`app.setLoginItemSettings` / Linux autostart 文件）；YAML 里只有 `autostart` 时不调 `config:save`，不会白白重启 relay。切到 YAML tab 时用当前配置生成模板 |
 | 多语言 | `desktop/src/renderer/i18n.js`（UMD 字典，en/zh，无依赖）：偏好 `auto/en/zh` 存 `config.json` 的 `locale`（默认 auto），生效值 = 显式偏好 或 系统 `app.getLocale()`（`zh*` → zh，其余 en）。设置页下拉切换 → IPC `locale:set`（单独的 handler，不走 `config:save`，不会重启 relay）→ 主进程重建托盘菜单 + 回传 state，renderer `data-i18n` 静态文案与动态状态一起换。`normalizeConfig` 报错带 `code`，renderer 用 `errorText()` 查字典 |

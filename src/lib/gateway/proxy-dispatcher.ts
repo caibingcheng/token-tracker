@@ -71,12 +71,15 @@ export function getDirectDispatcher(): Dispatcher {
   return directAgent;
 }
 
-// sync 专用直连 Agent：额外放行 loopback（配置层允许 loopback 明文 http 的 B→A 联调场景），
-// 私网/元数据地址照旧拦截 —— 不为 sync 全面放开私网
+// sync 专用直连 Agent：额外放行 loopback（配置层允许 loopback 明文 http 的 B→A 联调场景）
+// 与「中心例外」（relay 的 CENTER_URL 本身是内网地址时放行它自己那一台）；
+// 中心之外的内网/元数据地址照旧拦截 —— 不为 sync 全面放开私网
 export function getSyncDispatcher(): Dispatcher {
   if (!syncAgent) {
     syncAgent = new Agent({
-      connect: { lookup: createGuardedLookup(undefined, { allowLoopback: true }) },
+      connect: {
+        lookup: createGuardedLookup(undefined, { allowLoopback: true, allowCenterHost: true }),
+      },
       headersTimeout: OUTBOUND_HEADERS_TIMEOUT_MS,
     });
   }

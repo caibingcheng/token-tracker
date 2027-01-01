@@ -7,11 +7,25 @@ import { ProxyAgent } from "undici";
 // DNS rebinding（保存时公网、连接时 127.0.0.1）因此无法绕过。
 
 const ORIG_ALLOW = process.env.ALLOW_PRIVATE_UPSTREAMS;
+const ORIG_CENTER = process.env.CENTER_URL;
 
 afterEach(() => {
   if (ORIG_ALLOW === undefined) delete process.env.ALLOW_PRIVATE_UPSTREAMS;
   else process.env.ALLOW_PRIVATE_UPSTREAMS = ORIG_ALLOW;
+  if (ORIG_CENTER === undefined) delete process.env.CENTER_URL;
+  else process.env.CENTER_URL = ORIG_CENTER;
 });
+
+// 用指定 hostname 跑一次 lookup（run() 固定用 rebind.example）
+function runHost(
+  lookup: (hostname: string, options: unknown, cb: Cb) => void,
+  hostname: string,
+  options: unknown = { all: false }
+): Promise<{ err: NodeJS.ErrnoException | null; address?: unknown }> {
+  return new Promise((resolve) => {
+    lookup(hostname, options, (err, address) => resolve({ err, address }));
+  });
+}
 
 type Cb = (err: NodeJS.ErrnoException | null, address: string | unknown[], family?: number) => void;
 
@@ -83,6 +97,26 @@ describe("createGuardedLookup", () => {
 
     const empty = createGuardedLookup(((_h, _o, cb: Cb) => cb(null, [], undefined)) as never);
     expect((await run(empty)).err?.code).toBe("ENOTFOUND");
+  });
+
+  it("allowCenterHost：只放行 CENTER_URL 自己解析出的内网地址，元数据/其他域名仍拦", async () => {
+    process.env.CENTER_URL = "http://box.local:3000";
+    const lan = createGuardedLookup(((_h, _o, cb: Cb) => cb(null, "192.168.1.10", 4)) as never, {
+      allowCenterHost: true,
+    });
+    expect((await runHost(lan, "box.local")).err).toBeNull();
+
+    // 同一 lookup 对别的域名（解析到同一个内网地址）仍然拦截
+    expect((await runHost(lan, "other.local")).err?.code).toBe("ERR_BLOCKED_OUTBOUND_ADDRESS");
+    // 中心名解析到元数据地址：不放行
+    const meta = createGuardedLookup(
+      ((_h, _o, cb: Cb) => cb(null, "169.254.169.254", 4)) as never,
+      { allowCenterHost: true }
+    );
+    expect((await runHost(meta, "box.local")).err?.code).toBe("ERR_BLOCKED_OUTBOUND_ADDRESS");
+    // 没有 allowCenterHost 时，中心名解析到内网也拦（直连 Agent 默认行为不变）
+    const plain = createGuardedLookup(((_h, _o, cb: Cb) => cb(null, "192.168.1.10", 4)) as never);
+    expect((await runHost(plain, "box.local")).err?.code).toBe("ERR_BLOCKED_OUTBOUND_ADDRESS");
   });
 
   it("ALLOW_PRIVATE_UPSTREAMS=true 全放行（内网自建 LLM 逃生）", async () => {

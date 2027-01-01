@@ -167,6 +167,19 @@ function rotateLogIfNeeded(file) {
   }
 }
 
+/** 日志文件收紧到 0600（含轮转出来的历史文件）：里面会落 relay 打印的配对码与设备名 */
+function hardenLogFilePerms() {
+  if (process.platform === "win32") return; // Windows 靠 %APPDATA% 用户 ACL
+  for (let i = 0; i < LOG_KEEP_FILES; i++) {
+    const file = i === 0 ? LOG_FILE() : `${LOG_FILE()}.${i}`;
+    try {
+      if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+    } catch {
+      // 权限改不了不影响运行
+    }
+  }
+}
+
 /** 每行加 [HH:MM:SS] 前缀后进内存环 + 落盘（relay 自己不打时间戳） */
 function appendLog(chunk) {
   const stamp = new Date().toTimeString().slice(0, 8);
@@ -180,7 +193,8 @@ function appendLog(chunk) {
     try {
       const file = LOG_FILE();
       rotateLogIfNeeded(file);
-      fs.appendFileSync(file, line + "\n");
+      // mode 只对新建文件生效（老文件由 hardenLogFilePerms 在启动时收紧）
+      fs.appendFileSync(file, line + "\n", { mode: 0o600 });
     } catch {
       // 日志写失败不影响 relay
     }
@@ -468,9 +482,20 @@ function showSettings() {
 }
 
 // ---- IPC ----
-ipcMain.handle("state:get", () => buildState());
+// 只接受设置窗口自己的 webContents：将来若多开窗口或加载非本地页面，
+// 别处 webContents 调不动这些 handler（config:save / relay:reauth 都是高权操作）
+function handleIpc(channel, fn) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!win || win.isDestroyed() || event.sender.id !== win.webContents.id) {
+      throw new Error(`rejected IPC from untrusted sender on ${channel}`);
+    }
+    return fn(event, ...args);
+  });
+}
 
-ipcMain.handle("config:save", async (_event, payload) => {
+handleIpc("state:get", () => buildState());
+
+handleIpc("config:save", async (_event, payload) => {
   const previous = await loadConfig();
   let cfg;
   try {
@@ -501,33 +526,33 @@ ipcMain.handle("config:save", async (_event, payload) => {
   return { ok: true, state };
 });
 
-ipcMain.handle("relay:start", async () => {
+handleIpc("relay:start", async () => {
   await startRelay();
   return buildState();
 });
 
-ipcMain.handle("relay:stop", async () => {
+handleIpc("relay:stop", async () => {
   await stopRelay();
   return buildState();
 });
 
-ipcMain.handle("relay:restart", async () => {
+handleIpc("relay:restart", async () => {
   await restartRelay();
   return buildState();
 });
 
-ipcMain.handle("relay:reauth", async () => {
+handleIpc("relay:reauth", async () => {
   await reauth();
   return buildState();
 });
 
-ipcMain.handle("relay:copyUrl", async () => {
+handleIpc("relay:copyUrl", async () => {
   await copyBaseUrl();
   return { ok: true };
 });
 
 // 配对码只在未配对时存在：直接问 relay 的 /pair/status，不复用 renderer 手里的旧值
-ipcMain.handle("relay:copyPairCode", async () => {
+handleIpc("relay:copyPairCode", async () => {
   const cfg = await safeNormalizedConfig();
   if (!cfg || !child) return { ok: false };
   const pair = await fetchPairStatus(cfg);
@@ -537,20 +562,20 @@ ipcMain.handle("relay:copyPairCode", async () => {
 });
 
 // 「打开日志文件」：交给系统默认编辑器
-ipcMain.handle("relay:openLog", async () => {
+handleIpc("relay:openLog", async () => {
   const file = LOG_FILE();
   if (!fs.existsSync(file)) return { ok: false };
   const err = await shell.openPath(file);
   return err ? { ok: false, error: err } : { ok: true };
 });
 
-ipcMain.handle("autostart:set", async (_event, enabled) => {
+handleIpc("autostart:set", async (_event, enabled) => {
   setAutostart(enabled === true);
   return buildState();
 });
 
 // 语言偏好单独一个 IPC：不带重启 relay 的副作用（config:save 会启动/重启子进程）
-ipcMain.handle("locale:set", async (_event, pref) => {
+handleIpc("locale:set", async (_event, pref) => {
   applyLocalePreference(pref);
   const raw = readRawConfig();
   raw.locale = localePref;
@@ -560,7 +585,7 @@ ipcMain.handle("locale:set", async (_event, pref) => {
 });
 
 // 主题偏好（system / light / dark）：同样不走 config:save，避免白白重启 relay
-ipcMain.handle("theme:set", async (_event, pref) => {
+handleIpc("theme:set", async (_event, pref) => {
   const raw = readRawConfig();
   raw.theme = normalizeThemePreference(pref);
   writeRawConfig(raw);
@@ -590,6 +615,7 @@ if (!gotLock) {
   });
   app.whenReady().then(async () => {
     purgeLegacyVkFields();
+    hardenLogFilePerms();
     createTray();
     const meta = readMeta();
     applyLocalePreference(readRawConfig().locale);

@@ -23,7 +23,7 @@ import {
 } from "./pair";
 import { centerUrlHash, getCenterDeviceName, setCenterDeviceName } from "./state";
 import { RELAY_BUILD, RELAY_VERSION } from "./version";
-import { privateUpstreamsAllowed } from "@/lib/gateway/url-guard";
+import { isLocalHostForm, privateUpstreamsAllowed } from "@/lib/gateway/url-guard";
 import { stripRawPassthroughPrefix } from "@/lib/gateway/url-utils";
 
 const CENTER_ONLY_ENV = ["SQLITE_DATABASE_PATH", "ADMIN_API_KEY", "LOCAL_ADMIN_BYPASS", "GATEWAY_SECRET"];
@@ -112,15 +112,13 @@ function assertRelayEnv(): void {
     console.error("[relay] refusing to start: CENTER_URL must start with http(s)://");
     process.exit(1);
   }
-  const loopback =
-    parsed.hostname === "localhost" ||
-    parsed.hostname === "::1" ||
-    parsed.hostname.startsWith("127.");
-  // 明文 http 只在环回/内网部署下允许（device token 与 lease 都走这条链路）
-  if (parsed.protocol === "http:" && !loopback && !privateUpstreamsAllowed()) {
+  // 明文 http 只在环回/内网部署下允许（device token 与 lease 都走这条链路）：
+  // 环回、本地/内网形态的中心（如 http://192.168.1.10:3000，sync scope 的中心例外放行），
+  // 或显式 ALLOW_PRIVATE_UPSTREAMS=true
+  if (parsed.protocol === "http:" && !isLocalHostForm(parsed.hostname) && !privateUpstreamsAllowed()) {
     console.error(
       "[relay] refusing to start: CENTER_URL must use https for non-loopback hosts " +
-        "(set ALLOW_PRIVATE_UPSTREAMS=true only for trusted private networks)"
+        "(plain http is only allowed for loopback/private-LAN centers)"
     );
     process.exit(1);
   }
