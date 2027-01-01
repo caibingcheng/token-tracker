@@ -13,6 +13,7 @@ import { compressResponse } from "./compress";
 import { registerRoutes } from "./routes.generated";
 import { securityHeaders } from "./security-headers";
 import { startArchiveScheduler } from "@/lib/stats/archive-scheduler";
+import { announceSetupTokenIfNeeded } from "@/lib/auth/setup";
 import { STATIC_ROOT, notFound, resolveExportPath } from "./static";
 import { staticCache } from "./static-cache";
 import { verifySession } from "./verify-session";
@@ -59,6 +60,13 @@ const hostname = process.env.HOSTNAME || "0.0.0.0";
 const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
   console.log(`[server] listening on http://${hostname}:${info.port}`);
   startArchiveScheduler();
+  // 未初始化（无 admin key）的实例：把一次性 setup token 打到启动日志（已配置则静默）
+  void announceSetupTokenIfNeeded().catch((err) => {
+    console.error(
+      "[setup] failed to print the setup token (restart the server to retry):",
+      err
+    );
+  });
 });
 
 // 优雅关闭：docker stop / tsx watch 重启发 SIGTERM，先停接收、让在途请求

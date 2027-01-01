@@ -178,7 +178,20 @@ export function resetCliSnapshot(): void {
   windowBuilds = 0;
 }
 
+// 公开开关：默认关闭（默认部署不对外泄露用量数据）。需要 CLI 状态小组件的部署
+// 显式设 PUBLIC_CLI_ENABLED=1 开启（行为与历史一致）。
+function isPublicCliEnabled(): boolean {
+  const v = process.env.PUBLIC_CLI_ENABLED;
+  return v === "1" || v === "true";
+}
+
 export async function GET(request: NextRequest) {
+  if (!isPublicCliEnabled()) {
+    return json(
+      { success: false, error: "Public CLI snapshot is disabled" },
+      { status: 403 }
+    );
+  }
   // 唯一接受的参数是 tzOffset（与 /api/dashboard 同语义）；provider/agent 等过滤参数
   // 一律忽略 —— 它们会构成名单枚举 oracle，见注释与文档
   const raw = new URL(request.url).searchParams.get("tzOffset");

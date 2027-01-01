@@ -17,10 +17,11 @@ services:
       # 生成：openssl rand -hex 32
       - GATEWAY_SECRET=${GATEWAY_SECRET:?GATEWAY_SECRET is required (openssl rand -hex 32)}
       - API_CACHE_DEBUG=false
-      # 安全：仅当前置反代已设置 X-Real-IP（并覆盖客户端 XFF）时设为 true。
-      # 默认 false 时登录/设置限流使用全局桶（防 XFF 伪造绕过），审计 IP 记为 unknown。
-      # 反代需配置：proxy_set_header X-Real-IP $remote_addr;
-      #              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      # 安全：默认 false —— 以 socket 对端地址做限流桶，忽略客户端可控头（防 XFF 伪造绕过）；
+      # 代价是同机反代下所有客户端共用一个桶，可被外部刷满锁登录窗口。
+      # 设为 true 才有精确 IP 限流与审计 IP，前提是反代覆盖了这两个头：
+      #   proxy_set_header X-Real-IP $remote_addr;
+      #   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
       - TRUSTED_PROXY=false
     volumes:
       - ./data:/app/data

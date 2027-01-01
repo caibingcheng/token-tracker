@@ -17,6 +17,7 @@ const NOW = new Date("2026-03-15T06:00:00Z");
 
 const ORIG_DB = process.env.SQLITE_DATABASE_PATH;
 const ORIG_SECRET = process.env.GATEWAY_SECRET;
+const ORIG_PUBLIC_CLI = process.env.PUBLIC_CLI_ENABLED;
 
 let dir: string;
 
@@ -24,6 +25,7 @@ beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "tt-cli-route-"));
   process.env.SQLITE_DATABASE_PATH = join(dir, "test.db");
   process.env.GATEWAY_SECRET = "0123456789abcdef0123456789abcdef";
+  process.env.PUBLIC_CLI_ENABLED = "1";
 });
 
 afterAll(() => {
@@ -33,6 +35,8 @@ afterAll(() => {
   else process.env.SQLITE_DATABASE_PATH = ORIG_DB;
   if (ORIG_SECRET === undefined) delete process.env.GATEWAY_SECRET;
   else process.env.GATEWAY_SECRET = ORIG_SECRET;
+  if (ORIG_PUBLIC_CLI === undefined) delete process.env.PUBLIC_CLI_ENABLED;
+  else process.env.PUBLIC_CLI_ENABLED = ORIG_PUBLIC_CLI;
 });
 
 beforeEach(async () => {
@@ -80,7 +84,16 @@ async function insertRecord(
 }
 
 describe("/api/cli 公开快照", () => {
-  it("无需认证直接 200", async () => {
+  it("默认关闭：未设 PUBLIC_CLI_ENABLED 时 403，不触发读库", async () => {
+    process.env.PUBLIC_CLI_ENABLED = "";
+    const res = await cliGET(req());
+    expect(res.status).toBe(403);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect((await res.json()).success).toBe(false);
+    process.env.PUBLIC_CLI_ENABLED = "1";
+  });
+
+  it("开启后无需认证直接 200", async () => {
     const res = await cliGET(req());
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe("no-store");

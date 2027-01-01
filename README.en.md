@@ -90,7 +90,7 @@ docker compose up -d
 
 First run, three steps:
 
-1. Open `http://host:3000/admin` and log in with a key from `ADMIN_API_KEY` (if unset, a first-run setup wizard appears)
+1. Open `http://host:3000/admin` and log in with a key from `ADMIN_API_KEY` (if unset, a first-run setup wizard appears and requires the setup token printed in the server logs)
 2. Add an upstream (name, protocol, Base URL), configure its API key, and fetch/select the models to enable
 3. Create a virtual key and configure your client as in the table below
 
@@ -114,7 +114,7 @@ The detailed docs are written in Chinese.
 | [docs/architecture.md](./docs/architecture.md) | Architecture diagram, request paths, accounting chain, sync topology |
 | [docs/screenshots.md](./docs/screenshots.md) | Screenshots: dashboard, usage trends, records, mobile |
 | [docs/development.md](./docs/development.md) | Local dev & tests, API overview, environment variables |
-| [docs/security.md](./docs/security.md) | First-run fail-open window, HTTPS, secret hygiene, lockout recovery |
+| [docs/security.md](./docs/security.md) | First-run bootstrap token, HTTPS, secret hygiene, lockout recovery |
 | [docs/agents/](./docs/agents/) | Contributor conventions (schema / API / gateway / sync / metrics / tests) |
 
 ## License

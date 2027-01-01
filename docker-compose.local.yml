@@ -4,9 +4,9 @@
 #   本地源码构建：docker compose -f docker-compose.local.yml up -d --build
 # 数据与自动生成的 GATEWAY_SECRET 均位于 ~/.token-tracker/（权限 600），本文件不含任何机密
 # 登录：LOCAL_ADMIN_BYPASS=0（默认关闭，走正常登录；DB 无 key 时首启出现设置向导）。
-# 首启向导是 fail-open：端口绑定 0.0.0.0，首启窗口内能访问到该端口的设备都可抢先注册
-# admin key（被抢注会立刻发现：向导消失、你刚设的 key 登录失败）。尽快完成首启，
-# 或在 environment 预设 ADMIN_API_KEY 直接关闭向导（生产 docker-compose.yml 即此路径）。
+# 首启向导需要启动日志里打印的一次性 setup token（st-<32hex>），未持 token 无法抢先注册
+# admin key。尽快完成首启，或在 environment 预设 ADMIN_API_KEY 直接关闭向导
+# （生产 docker-compose.yml 即此路径）。
 # 仅确定是本机部署时可改 LOCAL_ADMIN_BYPASS=1 开启免密码直通。判定是 **Host ∧ socket 对端
 # 双条件**：Host 必须 loopback（localhost/127.x/::1）且真实对端也是 loopback —— 裸跑 /
 # host 网络下本机直连生效；docker 桥网络下本机请求的对端是网桥网关（非 loopback）、

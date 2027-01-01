@@ -74,10 +74,16 @@ describe("api-client 登录 / 设置", () => {
     expect(res.error).toBe("Invalid credentials");
   });
 
-  it("apiSetupSubmit 成功返回 ok", async () => {
-    vi.stubGlobal("fetch", mockFetch(200, { success: true, token: "sess-1" }));
+  it("apiSetupSubmit 成功返回 ok，body 带 setupToken", async () => {
+    const fetchMock = mockFetch(200, { success: true, token: "sess-1" });
+    vi.stubGlobal("fetch", fetchMock);
     const { apiSetupSubmit } = await loadClient();
-    expect(await apiSetupSubmit("Admin-Key-9f3a2b")).toEqual({ ok: true });
+    expect(await apiSetupSubmit("Admin-Key-9f3a2b", "st-abc123")).toEqual({ ok: true });
+    const init = fetchMock.mock.calls[0]![1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({
+      apiKey: "Admin-Key-9f3a2b",
+      setupToken: "st-abc123",
+    });
   });
 
   it("apiLogout POST /api/auth/logout，返回 ok 状态", async () => {

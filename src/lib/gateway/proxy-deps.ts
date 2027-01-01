@@ -256,7 +256,8 @@ export async function saveResponseBinding(
   });
 }
 
-// 归属查询：null = 无映射（调用方放行，过渡期兼容存量 id）
+// 归属查询：null = 无映射（未知 id / 绑定过 30 天 TTL 被剪 / 流式 id 未捕获）——
+// 调用方按 fail-closed 拒绝（403），不再放行
 export async function lookupResponseBinding(responseId: string): Promise<number | null> {
   await initDatabase();
   return withSkipCache(async () => {
