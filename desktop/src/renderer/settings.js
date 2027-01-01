@@ -151,8 +151,13 @@ function renderStatus(state) {
   el.lastPlan.textContent = pair?.lastPlanOutcome ?? "—";
   el.latency.textContent = formatLatency(pair?.latency);
 
-  el.log.textContent = state.logs.join("\n") || t(locale, "log.empty");
-  el.log.scrollTop = el.log.scrollHeight;
+  // 只有内容变了才重写；本来就在底部才自动跟到底，用户上翻看旧日志时不打断
+  const logText = state.logs.join("\n") || t(locale, "log.empty");
+  if (el.log.textContent !== logText) {
+    const atBottom = el.log.scrollHeight - el.log.scrollTop - el.log.clientHeight < 8;
+    el.log.textContent = logText;
+    if (atBottom) el.log.scrollTop = el.log.scrollHeight;
+  }
 
   el.startBtn.disabled = state.running || !state.config.centerUrl;
   el.stopBtn.disabled = !state.running;
