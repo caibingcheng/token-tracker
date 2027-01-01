@@ -44,6 +44,10 @@ const STATE_FILE = () => path.join(app.getPath("userData"), "relay.state.json");
 const LOG_FILE = () => path.join(app.getPath("userData"), "relay.log");
 const AUTOSTART_FILE = () => path.join(app.getPath("home"), ".config", "autostart", "token-tracker-relay.desktop");
 const LOG_MAX_BYTES = 1024 * 1024;
+// relay.log + .1 + .2 共 3 份（每份 1MB）
+const LOG_KEEP_FILES = 3;
+const LOG_UI_LINES = 100;
+const LOG_BUFFER_LINES = 500;
 // 开机自启的命令行参数（app.getLoginItemSettings 必须传同一组参数才查得到）
 const AUTOSTART_ARGS = app.isPackaged ? ["--hidden"] : [app.getAppPath(), "--hidden"];
 
@@ -148,22 +152,40 @@ function relayScriptPath() {
     : path.join(__dirname, "..", "..", "build", "relay.js");
 }
 
+// stdout/stderr 分块到达，可能半行；未闭合的部分留给下一个 chunk
+let logPending = "";
+
+/** 超限时把 relay.log → .1 → .2 依次滚动，保留 LOG_KEEP_FILES 份 */
+function rotateLogIfNeeded(file) {
+  if (!fs.existsSync(file) || fs.statSync(file).size <= LOG_MAX_BYTES) return;
+  for (let i = LOG_KEEP_FILES - 1; i >= 1; i--) {
+    const src = i === 1 ? file : `${file}.${i - 1}`;
+    const dst = `${file}.${i}`;
+    if (!fs.existsSync(src)) continue;
+    if (fs.existsSync(dst)) fs.unlinkSync(dst);
+    fs.renameSync(src, dst);
+  }
+}
+
+/** 每行加 [HH:MM:SS] 前缀后进内存环 + 落盘（relay 自己不打时间戳） */
 function appendLog(chunk) {
-  for (const line of String(chunk).split(/\r?\n/)) {
-    const text = line.replace(/\s+$/, "");
+  const stamp = new Date().toTimeString().slice(0, 8);
+  const parts = (logPending + String(chunk)).split(/\r?\n/);
+  logPending = parts.pop() ?? "";
+  for (const part of parts) {
+    const text = part.replace(/\s+$/, "");
     if (!text) continue;
-    logLines.push(text);
-  }
-  if (logLines.length > 200) logLines = logLines.slice(-200);
-  try {
-    const file = LOG_FILE();
-    if (fs.existsSync(file) && fs.statSync(file).size > LOG_MAX_BYTES) {
-      fs.renameSync(file, `${file}.old`);
+    const line = `[${stamp}] ${text}`;
+    logLines.push(line);
+    try {
+      const file = LOG_FILE();
+      rotateLogIfNeeded(file);
+      fs.appendFileSync(file, line + "\n");
+    } catch {
+      // 日志写失败不影响 relay
     }
-    fs.appendFileSync(file, String(chunk));
-  } catch {
-    // 日志写失败不影响 relay
   }
+  if (logLines.length > LOG_BUFFER_LINES) logLines = logLines.slice(-LOG_BUFFER_LINES);
 }
 
 async function startRelay() {
@@ -182,15 +204,20 @@ async function startRelay() {
     return;
   }
   const env = relayEnv(cfg, { statePath: STATE_FILE() }, process.env);
+  appendLog("[desktop] starting relay\n");
   const proc = fork(script, [], { env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
   child = proc;
   lastExit = null;
+  appendLog(`[desktop] relay started (pid ${proc.pid})\n`);
   proc.stdout.on("data", appendLog);
   proc.stderr.on("data", appendLog);
-  proc.on("error", (err) => appendLog(`[desktop] relay process error: ${err.message}`));
+  proc.on("error", (err) => appendLog(`[desktop] relay process error: ${err.message}\n`));
   proc.on("exit", (code, signal) => {
     if (child === proc) child = null;
     lastExit = { code, signal, at: Date.now() };
+    appendLog(
+      `[desktop] relay exited (code ${code ?? "-"}, signal ${signal ?? "-"})\n`
+    );
     void refreshTray();
   });
   void refreshTray();
@@ -204,6 +231,7 @@ function stopRelay() {
       return;
     }
     child = null;
+    appendLog("[desktop] stopping relay\n");
     let done = false;
     const finish = () => {
       if (done) return;
@@ -219,6 +247,7 @@ function stopRelay() {
     }
     const timer = setTimeout(() => {
       if (proc.exitCode === null && proc.signalCode === null) {
+        appendLog("[desktop] relay did not exit in 3s, killing\n");
         try {
           proc.kill();
         } catch {
@@ -259,6 +288,7 @@ async function reauth() {
     );
     return;
   }
+  appendLog("[desktop] reauth: cleared device token\n");
   if (child) await restartRelay();
   else await startRelay();
   if (win && !win.isDestroyed()) win.webContents.send("state:changed");
@@ -349,7 +379,7 @@ async function buildState() {
     locale: { preference: localePref, effective: locale },
     theme: normalizeThemePreference(readRawConfig().theme),
     autostart: getAutostart(),
-    logs: logLines.slice(-20),
+    logs: logLines.slice(-LOG_UI_LINES),
     appVersion: app.getVersion(),
   };
 }
@@ -448,11 +478,17 @@ ipcMain.handle("config:save", async (_event, payload) => {
   } catch (err) {
     return { ok: false, error: err.message, errorCode: err.code ?? null };
   }
-  const configChanged =
-    previous.centerUrl !== cfg.centerUrl ||
-    previous.deviceName !== cfg.deviceName ||
-    previous.port !== cfg.port;
+  const changedFields = [];
+  if (previous.centerUrl !== cfg.centerUrl) changedFields.push("centerUrl");
+  if (previous.deviceName !== cfg.deviceName) changedFields.push("deviceName");
+  if (previous.port !== cfg.port) changedFields.push("port");
+  const configChanged = changedFields.length > 0;
   await saveConfig(cfg);
+  appendLog(
+    configChanged
+      ? `[desktop] config saved (changed: ${changedFields.join(", ")}, relay ${child ? "restarting" : cfg.centerUrl ? "starting" : "not started"})\n`
+      : "[desktop] config saved (no changes)\n"
+  );
   // 只有连接字段真的变了才重启 relay；什么都没改再点保存是 no-op（不会踢掉在途请求 / 重连）
   if (configChanged) {
     if (child) await restartRelay();
@@ -498,6 +534,14 @@ ipcMain.handle("relay:copyPairCode", async () => {
   if (!pair || typeof pair.code !== "string" || pair.code === "") return { ok: false };
   clipboard.writeText(pair.code);
   return { ok: true };
+});
+
+// 「打开日志文件」：交给系统默认编辑器
+ipcMain.handle("relay:openLog", async () => {
+  const file = LOG_FILE();
+  if (!fs.existsSync(file)) return { ok: false };
+  const err = await shell.openPath(file);
+  return err ? { ok: false, error: err } : { ok: true };
 });
 
 ipcMain.handle("autostart:set", async (_event, enabled) => {

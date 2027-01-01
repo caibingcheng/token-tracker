@@ -29,6 +29,7 @@ const el = {
   deviceName: $("deviceName"),
   port: $("port"),
   autostart: $("autostart"),
+  openLogBtn: $("openLogBtn"),
   saveBtn: $("saveBtn"),
   msg: $("msg"),
   log: $("log"),
@@ -305,6 +306,16 @@ el.reauthBtn.addEventListener("click", async () => {
 });
 
 el.autostart.addEventListener("change", () => act(() => api.setAutostart(el.autostart.checked)));
+
+el.openLogBtn.addEventListener("click", async () => {
+  try {
+    const res = await api.openLog();
+    if (res && res.ok) return;
+    setMessage(t(locale, "msg.openLogMissing"), "error");
+  } catch (err) {
+    setMessage(errorText(err), "error");
+  }
+});
 
 // 手动切语言：立即重刷静态文案 + 用新语言重画动态状态
 el.locale.addEventListener("change", async () => {

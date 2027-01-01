@@ -133,7 +133,7 @@ function schedulePoll(remainingSeconds: number): void {
         runtime.code = null;
         runtime.status = "failed";
         runtime.errorDetail = "pairing code expired";
-        console.error("[relay] pairing code expired; restart the container to get a new one");
+        console.error("[relay] pairing code expired; restart the relay to get a new one");
         return;
       }
       try {

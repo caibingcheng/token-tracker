@@ -423,6 +423,11 @@
       .card.log pre {
         flex: 1 1 auto;
       }
+      .card.log .row-tools button {
+        min-height: 20px;
+        padding: 0 7px;
+        font-size: 11px;
+      }
       button.danger {
         background: var(--danger);
       }
@@ -600,7 +605,10 @@
     <section class="card log">
       <div class="card-head">
         <h2 data-i18n="h2.log">Relay log</h2>
-        <span class="version" id="version">—</span>
+        <div class="row-tools">
+          <span class="version" id="version">—</span>
+          <button id="openLogBtn" class="secondary" data-i18n="btn.openLog">Open log</button>
+        </div>
       </div>
       <pre id="log"></pre>
     </section>
