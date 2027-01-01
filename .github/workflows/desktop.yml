@@ -30,12 +30,48 @@ jobs:
             artifact: token-tracker-relay-linux
             files: desktop/dist/*.deb
     runs-on: ${{ matrix.os }}
+    # contents: write 仅供创建 / 上传 tag 的 GitHub Release（其余步骤只读）
     permissions:
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # 全历史：下面的 tag 溯源校验要 git merge-base --is-ancestor
+          fetch-depth: 0
+
+      # 发布约束（与 docker.yml 的 Verify tag ancestry 同源，改一边要同步另一边）：
+      # tag 必须落在受信分支历史内。vX.Y.Z（正式版）只认 main；
+      # vX.Y.Z-<prerelease>（devN / alpha.N / rc.N）认 main 或 dev；其余命名一律失败。
+      - name: Verify tag ancestry
+        if: github.ref_type == 'tag'
+        # 脚本是 bash 语法，windows runner 默认 shell 是 pwsh
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            bases=(main)
+          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]]; then
+            bases=(main dev)
+          else
+            echo "::error::unsupported tag '$TAG': expected vX.Y.Z or vX.Y.Z-<prerelease>"
+            exit 1
+          fi
+          ok=0
+          for base in "${bases[@]}"; do
+            git fetch --no-tags origin "+refs/heads/$base:refs/remotes/origin/$base"
+            if git merge-base --is-ancestor HEAD "origin/$base"; then
+              echo "OK: $TAG is on origin/$base"
+              ok=1
+              break
+            fi
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::tag '$TAG' points to a commit outside origin/${bases[*]}"
+            exit 1
+          fi
 
       - uses: actions/setup-node@v7
         with:
@@ -55,6 +91,13 @@ jobs:
       - run: npm test
         working-directory: desktop
 
+      # 桌面壳版本对齐 tag：desktop/package.json 的 version 决定安装包文件名与设置页 app.getVersion()。
+      # 必须放在 npm ci 之后（改 package.json 会让 lock 失配）；手动触发无 tag 时保留仓库里的默认值。
+      - name: Sync desktop version to tag
+        if: github.ref_type == 'tag'
+        working-directory: desktop
+        run: node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version=process.env.GITHUB_REF_NAME.replace(/^v/,'');fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');"
+
       # 构建 build/relay.js 并打安装包；APP_VERSION 进 relay 的 build 版本字段
       - name: Build installer
         working-directory: desktop
@@ -69,3 +112,25 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.files }}
           if-no-files-found: error
+
+      # 推 tag 自动建 Release 并挂产物（正式版 vX.Y.Z 公开，vX.Y.Z-<prerelease> 标 prerelease）。
+      # 两个 matrix runner 并发 create 时只有一个成功，另一个吞掉失败后继续 upload；
+      # 重复跑 --clobber 覆盖同名文件。tag 分支约束已由上面的 Verify tag ancestry 保证。
+      - name: Attach installer to release
+        if: github.ref_type == 'tag'
+        # 脚本用 bash 语法：windows runner 默认 shell 是 pwsh
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          case "$TAG" in
+            *-*) PRE="--prerelease" ;;
+            *)   PRE="" ;;
+          esac
+          gh release view "$TAG" > /dev/null 2>&1 \
+            || gh release create "$TAG" --title "$TAG" $PRE \
+                 --notes "Desktop relay installers: Windows .exe (nsis), Linux .deb." \
+            || true
+          gh release upload "$TAG" ${{ matrix.files }} --clobber

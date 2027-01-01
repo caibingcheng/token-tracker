@@ -36,6 +36,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     "data/**",
     "scripts/**",
+    // 桌面壳 electron-builder 产物（含 win-unpacked/resources/relay.js bundle）
+    "desktop/dist/**",
   ]),
 ]);
 
